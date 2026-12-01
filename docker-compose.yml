@@ -39,6 +39,9 @@ services:
       - PARKFLOW_JWT_ALGORITHM=HS256
       - PARKFLOW_JWT_EXPIRE_MINUTES=60
       - PARKFLOW_DATABASE_URL=postgresql+psycopg://parkflow:${POSTGRES_PASSWORD:-parkflow_password}@db:5432/parkflow
+      # PF-28: recarga en caliente de polígonos en cv-service por la red interna.
+      - PARKFLOW_CV_SERVICE_URL=http://cv-service:8100
+      - PARKFLOW_CV_CONTROL_TOKEN=${PARKFLOW_CV_CONTROL_TOKEN:-parkflow-cv-control-dev}
     volumes:
       - ./contracts:/contracts:ro
     networks:
@@ -63,6 +66,10 @@ services:
     environment:
       - PARKFLOW_BACKEND_URL=http://api-backend:8000
       - PARKFLOW_INFERENCE_SCHEMA_PATH=/contracts/json-schema/inference-state.schema.json
+      # PF-28: stream continuo + servidor interno de recarga en caliente de polígonos.
+      - PARKFLOW_MAX_FRAMES=0
+      - PARKFLOW_CV_CONTROL_PORT=8100
+      - PARKFLOW_CV_CONTROL_TOKEN=${PARKFLOW_CV_CONTROL_TOKEN:-parkflow-cv-control-dev}
     volumes:
       - ./contracts:/contracts:ro
     networks:
