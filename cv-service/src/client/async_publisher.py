@@ -456,7 +456,12 @@ def _run_cli(argv: Optional[List[str]] = None) -> int:
         default=os.getenv("PARKFLOW_VIDEO_SOURCE", "synthetic:day"),
         help="Fuente de video para el motor de inferencia",
     )
-    parser.add_argument("--frames", type=int, default=20, help="Frames a procesar")
+    parser.add_argument(
+        "--frames",
+        type=int,
+        default=int(os.getenv("PARKFLOW_MAX_FRAMES", "20")),
+        help="Frames a procesar (0 = stream continuo; necesario para la recarga en caliente de PF-28)",
+    )
     parser.add_argument("--demo", action="store_true", help="Ejecuta demostración con fuente sintética")
     args = parser.parse_args(argv)
 
