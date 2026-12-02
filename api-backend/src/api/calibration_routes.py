@@ -24,7 +24,13 @@ from src.validators.auth_schemas import UsuarioOut
 from src.validators.operacion_schemas import (
     CalibracionCajonesRequest,
     CalibracionPoligonosRequest,
+    PoligonosCalibracionRequest,
 )
+
+
+def _respuesta_de_error_cv(exc: CvControlError) -> JSONResponse:
+    contenido = exc.detail if isinstance(exc.detail, dict) else {"detail": exc.detail}
+    return JSONResponse(status_code=exc.status_code, content=contenido)
 
 
 def build_calibration_router(
@@ -35,6 +41,19 @@ def build_calibration_router(
     """Construye el router de calibración de cajones y polígonos."""
     router = APIRouter(prefix="/api/calibracion", tags=["Calibracion"])
     requiere_administrador = VerificadorRoles([RolEnum.ADMINISTRADOR])
+
+    def _serializar_zona(calibracion) -> dict:
+        return {
+            "parking_lot_id": calibracion.parking_lot_id,
+            "zone_id": calibracion.zone_id,
+            "camera_id": calibracion.camera_id,
+            "version": calibracion.version,
+            "base_version": calibracion.base_version,
+            "reference_width": calibracion.reference_width,
+            "reference_height": calibracion.reference_height,
+            "normalized": calibracion.normalized,
+            "spots": calibracion.spots,
+        }
 
     @router.get(
         "/poligonos",

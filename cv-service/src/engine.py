@@ -29,6 +29,33 @@ from src.state_machine.temporal_fsm import SlotTemporalStateMachine
 logger = logging.getLogger("cv-service.engine")
 
 
+class CalibracionIncompatibleError(ValueError):
+    """Se intenta aplicar una calibración de otra cámara o estacionamiento."""
+
+
+@dataclass
+class ResumenRecarga:
+    parking_lot_id: str
+    camera_id: str
+    cajones: int
+    agregados: List[str] = field(default_factory=list)
+    eliminados: List[str] = field(default_factory=list)
+    modificados: List[str] = field(default_factory=list)
+    conservados: List[str] = field(default_factory=list)
+
+    def a_dict(self) -> Dict[str, Any]:
+        return {
+            "status": "recargado",
+            "parking_lot_id": self.parking_lot_id,
+            "camera_id": self.camera_id,
+            "cajones": self.cajones,
+            "agregados": self.agregados,
+            "eliminados": self.eliminados,
+            "modificados": self.modificados,
+            "conservados": self.conservados,
+        }
+
+
 class CalibrationPoller:
     """Consulta la calibración publicada y reconstruye el engine al cambiar de versión."""
 
