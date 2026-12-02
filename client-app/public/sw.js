@@ -3,7 +3,7 @@
  * Licencia: PolyForm Noncommercial License 1.0.0
  */
 
-const CACHE_NAME = "parkflow-shell-v1";
+const CACHE_NAME = "parkflow-shell-v2";
 const APP_SHELL_ASSETS = [
   "/",
   "/index.html",

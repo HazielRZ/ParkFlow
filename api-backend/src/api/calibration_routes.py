@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import hmac
+import os
+from shapely.geometry import Polygon
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 
 from src.models.usuario import RolEnum
 from src.security.rbac import VerificadorRoles
@@ -10,7 +15,10 @@ from src.services.audit_service import auditoria_service
 from src.services.calibracion_service import CalibracionService
 from src.services.parking_state_service import ParkingStateService
 from src.validators.auth_schemas import UsuarioOut
-from src.validators.operacion_schemas import CalibracionCajonesRequest
+from src.validators.operacion_schemas import (
+    CalibracionCajonesRequest,
+    CalibracionPoligonosRequest,
+)
 
 
 def build_calibration_router(
@@ -20,6 +28,19 @@ def build_calibration_router(
     """Construye el router de calibración de cajones."""
     router = APIRouter(prefix="/api/calibracion", tags=["Calibracion"])
     requiere_administrador = VerificadorRoles([RolEnum.ADMINISTRADOR])
+
+    def _serializar_zona(calibracion) -> dict:
+        return {
+            "parking_lot_id": calibracion.parking_lot_id,
+            "zone_id": calibracion.zone_id,
+            "camera_id": calibracion.camera_id,
+            "version": calibracion.version,
+            "base_version": calibracion.base_version,
+            "reference_width": calibracion.reference_width,
+            "reference_height": calibracion.reference_height,
+            "normalized": calibracion.normalized,
+            "spots": calibracion.spots,
+        }
 
     @router.post(
         "/cajones",
@@ -64,5 +85,128 @@ def build_calibration_router(
             "actualizado_por": usuario_actual.correo,
             "actualizado_en": calibracion.actualizado_en.isoformat().replace("+00:00", "Z"),
         }
+
+    @router.get(
+        "/zones/{parking_lot_id}/polygons",
+        summary="Consultar polígonos de calibración publicados",
+        operation_id="getZonePolygons",
+    )
+    def obtener_poligonos(
+        parking_lot_id: str,
+        usuario_actual: UsuarioOut = Depends(requiere_administrador),
+    ) -> dict:
+        calibracion = calibracion_service.obtener_zona(parking_lot_id)
+        if calibracion is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No existe una calibración publicada para '{parking_lot_id}'",
+            )
+        return _serializar_zona(calibracion)
+
+    @router.put(
+        "/zones/{parking_lot_id}/polygons",
+        summary="Publicar una nueva versión de polígonos normalizados",
+        operation_id="putZonePolygons",
+    )
+    def publicar_poligonos(
+        parking_lot_id: str,
+        datos: CalibracionPoligonosRequest,
+        usuario_actual: UsuarioOut = Depends(requiere_administrador),
+    ) -> dict:
+        polygons = [
+            Polygon([(float(x), float(y)) for x, y in spot.vertices])
+            for spot in datos.spots
+        ]
+        for index, polygon in enumerate(polygons):
+            for other_index in range(index + 1, len(polygons)):
+                if polygon.intersects(polygons[other_index]):
+                    overlap = polygon.intersection(polygons[other_index])
+                    if overlap.area > 1e-8:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=(
+                                f"Cajones '{datos.spots[index].spot_id}' y "
+                                f"'{datos.spots[other_index].spot_id}' se solapan"
+                            ),
+                        )
+        try:
+            calibracion = calibracion_service.guardar_zona(
+                parking_lot_id=parking_lot_id,
+                datos=datos.model_dump(),
+                actualizado_por=usuario_actual.id_usuario,
+            )
+        except ValueError as exc:
+            actual = calibracion_service.obtener_zona(parking_lot_id)
+            code = status.HTTP_409_CONFLICT if actual is not None and (
+                "desactualizada" in str(exc)
+            ) else status.HTTP_422_UNPROCESSABLE_ENTITY
+            raise HTTPException(status_code=code, detail=str(exc)) from exc
+        # La nueva configuración ya reemplazó el set completo. Eliminar estados
+        # conocidos que hayan dejado de pertenecer a esta zona.
+        incoming_ids = {spot.spot_id for spot in datos.spots}
+        state_service.eliminar_poligonos_faltantes(
+            parking_lot_id,
+            incoming_ids,
+        )
+        auditoria_service.registrar(
+            id_usuario=usuario_actual.id_usuario,
+            accion=(
+                f"CALIBRACION_ZONA:lote={parking_lot_id},"
+                f"version={calibracion.version},cajones={len(datos.spots)}"
+            ),
+        )
+        return _serializar_zona(calibracion)
+
+    @router.get(
+        "/zones/{parking_lot_id}/frame",
+        summary="Entregar los metadatos de frame y geometría publicados",
+        operation_id="getCalibrationFrame",
+    )
+    def obtener_frame(
+        parking_lot_id: str,
+        usuario_actual: UsuarioOut = Depends(requiere_administrador),
+    ) -> dict:
+        calibracion = calibracion_service.obtener_zona(parking_lot_id)
+        if calibracion is None:
+            raise HTTPException(status_code=404, detail="No existe calibración publicada")
+        return {
+            "parking_lot_id": parking_lot_id,
+            "camera_id": calibracion.camera_id,
+            "zone_id": calibracion.zone_id,
+            "reference_width": calibracion.reference_width,
+            "reference_height": calibracion.reference_height,
+        }
+
+    internal_router = APIRouter(prefix="/api/v1/internal", tags=["InternalCalibration"])
+
+    @internal_router.get(
+        "/calibration/{parking_lot_id}",
+        summary="Consultar calibración incremental desde /cv-service",
+        operation_id="getInternalCalibration",
+        response_model=None,
+    )
+    def obtener_calibracion_interna(
+        parking_lot_id: str,
+        request: Request,
+        since_version: int = 0,
+    ) -> JSONResponse | dict:
+        expected_key = os.getenv("PARKFLOW_INTERNAL_API_KEY", "").strip()
+        if not expected_key:
+            raise HTTPException(
+                status_code=503,
+                detail="PARKFLOW_INTERNAL_API_KEY no está configurada",
+            )
+        provided_key = request.headers.get("X-Internal-API-Key", "")
+        if not hmac.compare_digest(provided_key, expected_key):
+            raise HTTPException(status_code=401, detail="X-Internal-API-Key inválida")
+
+        calibracion = calibracion_service.obtener_zona(parking_lot_id)
+        if calibracion is None:
+            raise HTTPException(status_code=404, detail="Calibración no encontrada")
+        if since_version >= calibracion.version:
+            return JSONResponse(status_code=304, content=None)
+        return _serializar_zona(calibracion)
+
+    router.routes.extend(internal_router.routes)
 
     return router

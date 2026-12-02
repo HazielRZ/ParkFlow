@@ -7,6 +7,82 @@ info:
     name: PolyForm Noncommercial License 1.0.0
     url: https://polyformproject.org/licenses/noncommercial/1.0.0/
 paths:
+  /api/calibracion/zones/{parking_lot_id}/polygons:
+    get:
+      summary: Consultar polígonos publicados de una zona
+      operationId: getZonePolygons
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ParkingLotId'
+      responses:
+        '200':
+          description: Calibración publicada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ZoneCalibration'
+        '404':
+          description: Zona sin calibración.
+    put:
+      summary: Publicar una nueva versión de geometría normalizada
+      operationId: putZonePolygons
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ParkingLotId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ZoneCalibrationUpdate'
+      responses:
+        '200':
+          description: Nueva versión publicada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ZoneCalibration'
+        '409':
+          description: base_version desactualizada.
+        '422':
+          description: Geometría o configuración inválida.
+  /api/calibracion/zones/{parking_lot_id}/frame:
+    get:
+      summary: Consultar referencia de resolución y cámara
+      operationId: getCalibrationFrame
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ParkingLotId'
+      responses:
+        '200':
+          description: Metadatos del frame de calibración.
+  /api/v1/internal/calibration/{parking_lot_id}:
+    get:
+      summary: Sincronización interna incremental para /cv-service
+      operationId: getInternalCalibration
+      parameters:
+        - $ref: '#/components/parameters/ParkingLotId'
+        - name: since_version
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          example: 3
+      responses:
+        '200':
+          description: Calibración nueva disponible.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ZoneCalibration'
+        '304':
+          description: El CV ya tiene la última versión.
+        '401':
+          description: X-Internal-API-Key inválida.
   /api/v1/inference/states:
     post:
       summary: Recibir actualización de estados por polígono
@@ -61,7 +137,98 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 components:
+  parameters:
+    ParkingLotId:
+      name: parking_lot_id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   schemas:
+    CalibratedSpot:
+      type: object
+      required:
+        - spot_id
+        - slot_name
+        - vertices
+      properties:
+        spot_id:
+          type: string
+          minLength: 1
+        slot_name:
+          type: string
+          minLength: 1
+        zone_id:
+          type: string
+          nullable: true
+        normalized:
+          type: boolean
+          nullable: true
+        vertices:
+          type: array
+          minItems: 3
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items:
+              type: number
+              minimum: 0
+              maximum: 1
+    ZoneCalibrationUpdate:
+      type: object
+      required:
+        - base_version
+        - camera_id
+        - zone_id
+        - spots
+      properties:
+        base_version:
+          type: integer
+          minimum: 1
+          description: Versión que el cliente leyó antes de actualizar.
+        camera_id:
+          type: string
+          format: uuid
+        zone_id:
+          type: string
+          minLength: 1
+        reference_width:
+          type: integer
+          minimum: 1
+          default: 1280
+        reference_height:
+          type: integer
+          minimum: 1
+          default: 720
+        normalized:
+          type: boolean
+          default: true
+        spots:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CalibratedSpot'
+    ZoneCalibration:
+      allOf:
+        - $ref: '#/components/schemas/ZoneCalibrationUpdate'
+        - type: object
+          required:
+            - parking_lot_id
+            - version
+          properties:
+            parking_lot_id:
+              type: string
+              minLength: 1
+            version:
+              type: integer
+              minimum: 1
     InferencePayload:
       type: object
       additionalProperties: false

@@ -34,13 +34,17 @@ services:
         condition: service_healthy
     environment:
       - PARKFLOW_INFERENCE_SCHEMA_PATH=/contracts/json-schema/inference-state.schema.json
+      - PARKFLOW_POLYGONS_PATH=/cv-config/polygons_itm_campus1.json
       # RNF-02: sobreescribir en despliegue real, nunca usar el valor dummy en producción.
       - PARKFLOW_JWT_SECRET_KEY=parkflow-itm-dummy-secret-key-CAMBIAR-EN-PRODUCCION
       - PARKFLOW_JWT_ALGORITHM=HS256
       - PARKFLOW_JWT_EXPIRE_MINUTES=60
       - PARKFLOW_DATABASE_URL=postgresql+psycopg://parkflow:${POSTGRES_PASSWORD:-parkflow_password}@db:5432/parkflow
+      - PARKFLOW_INTERNAL_API_KEY=${PARKFLOW_INTERNAL_API_KEY:-parkflow-internal-dev-key}
     volumes:
       - ./contracts:/contracts:ro
+      - ./cv-service/config:/cv-config:ro
+      - parkflow-reference:/reference:ro
     networks:
       - cv-ingestion-net
       - client-realtime-net
@@ -63,8 +67,10 @@ services:
     environment:
       - PARKFLOW_BACKEND_URL=http://api-backend:8000
       - PARKFLOW_INFERENCE_SCHEMA_PATH=/contracts/json-schema/inference-state.schema.json
+      - PARKFLOW_INTERNAL_API_KEY=${PARKFLOW_INTERNAL_API_KEY:-parkflow-internal-dev-key}
     volumes:
       - ./contracts:/contracts:ro
+      - parkflow-reference:/reference
     networks:
       - cv-ingestion-net
     restart: always
@@ -97,6 +103,7 @@ services:
 
 volumes:
   parkflow-pgdata:
+  parkflow-reference:
 
 networks:
   cv-ingestion-net:

@@ -42,3 +42,20 @@ class CalibracionCajonRecord:
     umbral_iou_ocupado: float
     actualizado_por: int
     actualizado_en: datetime
+
+
+@dataclass
+class CalibracionZonaRecord:
+    """Versión publicada de la geometría calibrada de una zona."""
+
+    parking_lot_id: str
+    zone_id: str
+    camera_id: str
+    version: int
+    base_version: int
+    reference_width: int
+    reference_height: int
+    normalized: bool
+    spots: list[dict]
+    actualizado_por: int
+    actualizado_en: datetime

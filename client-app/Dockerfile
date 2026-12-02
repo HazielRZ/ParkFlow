@@ -18,8 +18,10 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json vite.config.js index.html ./
 COPY public/ ./public/
 COPY src/ ./src/
+COPY server.mjs ./server.mjs
+RUN npm run build
 
 EXPOSE 5173
 USER node
 
-CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+CMD ["node", "server.mjs"]

@@ -6,6 +6,9 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { DashboardView } from "./views/DashboardView.jsx";
+import { LoginView } from "./views/LoginView.jsx";
+import { CalibrationView } from "./views/CalibrationView.jsx";
+import { clearSession, readSession } from "./services/authService.js";
 import "./tokens.css";
 import "./styles.css";
 
@@ -23,11 +26,38 @@ function registerServiceWorker() {
 const container = document.getElementById("root");
 if (container) {
   const root = createRoot(container);
-  root.render(
-    <React.StrictMode>
-      <DashboardView />
-    </React.StrictMode>
-  );
+  function RootApp() {
+    const [session, setSession] = React.useState(() => readSession());
+    const [route, setRoute] = React.useState(() => window.location.hash);
+
+    React.useEffect(() => {
+      const updateRoute = () => setRoute(window.location.hash);
+      window.addEventListener("hashchange", updateRoute);
+      return () => window.removeEventListener("hashchange", updateRoute);
+    }, []);
+
+    if (!session) {
+      return <LoginView onAuthenticated={setSession} />;
+    }
+
+    if (route === "#calibration") {
+      if (session.rol !== "Administrador") {
+        window.location.hash = "";
+        return null;
+      }
+      return (
+        <CalibrationView
+          parkingLotId="ITM-CAMPUS1-EST-NORTE"
+          session={session}
+          onBack={() => { window.location.hash = ""; }}
+        />
+      );
+    }
+
+    return <DashboardView authenticatedSession={session} />;
+  }
+
+  root.render(<React.StrictMode><RootApp /></React.StrictMode>);
 }
 
 registerServiceWorker();

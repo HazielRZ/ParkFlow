@@ -456,13 +456,20 @@ def _run_cli(argv: Optional[List[str]] = None) -> int:
         default=os.getenv("PARKFLOW_VIDEO_SOURCE", "synthetic:day"),
         help="Fuente de video para el motor de inferencia",
     )
-    parser.add_argument("--frames", type=int, default=20, help="Frames a procesar")
+    parser.add_argument(
+        "--frames",
+        type=int,
+        default=0,
+        help="Máximo de frames (0 = ejecución continua)",
+    )
     parser.add_argument("--demo", action="store_true", help="Ejecuta demostración con fuente sintética")
     args = parser.parse_args(argv)
 
     from src.engine import _run_cli as run_engine_cli
 
-    engine_args = ["--source", args.source, "--frames", str(args.frames), "--publish"]
+    engine_args = ["--source", args.source, "--publish"]
+    if args.frames > 0:
+        engine_args.extend(["--frames", str(args.frames)])
     return run_engine_cli(engine_args)
 
 

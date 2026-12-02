@@ -210,6 +210,24 @@ class ParkingStateService:
         """Último estado conocido de un cajón, o `None` si nunca se ha reportado."""
         return self._slots_by_lot.get(parking_lot_id, {}).get(polygon_id)
 
+    def eliminar_poligonos_faltantes(
+        self,
+        parking_lot_id: str,
+        polygon_ids_vigentes: set[str],
+    ) -> List[str]:
+        """Elimina de memoria los cajones que ya no existen en la versión publicada."""
+        lot_slots = self._slots_by_lot.get(parking_lot_id)
+        if lot_slots is None:
+            return []
+        eliminados = [
+            polygon_id
+            for polygon_id in list(lot_slots)
+            if polygon_id not in polygon_ids_vigentes
+        ]
+        for polygon_id in eliminados:
+            del lot_slots[polygon_id]
+        return eliminados
+
     def zonas_con_datos(self) -> List[str]:
         """Zonas (`parking_lot_id`) con cajones reportados o pulsos de barrera."""
         return sorted(set(self._slots_by_lot) | set(self._barrier_net_flow))
