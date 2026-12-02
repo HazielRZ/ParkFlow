@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, Optional
 from src.models.campus import campus_de_zona
 from src.models.entities import ParkingSlotRecord
 from src.services.parking_state_service import ParkingStateService
+from src.services.saturacion import nivel_saturacion
 
 __all__ = ["AforoService"]
 
@@ -74,6 +75,10 @@ class AforoService:
         }
         totales["occupancy_ratio"] = (
             round(totales["occupied"] / totales["total_slots"], 4) if totales["total_slots"] else 0.0
+        )
+        totales["saturation_level"] = nivel_saturacion(
+            totales["occupied"] / totales["total_slots"] if totales["total_slots"] else 0.0,
+            totales["total_slots"],
         )
         return {"campus": campus, "totales": totales, "zonas": zonas}
 

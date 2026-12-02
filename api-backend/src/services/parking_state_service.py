@@ -9,10 +9,11 @@ import os
 from collections import deque
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 from src.models.entities import ParkingSlotRecord
 from src.services.audit_service import AuditoriaService
+from src.services.saturacion import UMBRAL_CASI_LLENO, nivel_saturacion
 from src.websocket.gateway import WebSocketBroadcastGateway
 
 logger = logging.getLogger("api-backend.inference")
@@ -21,7 +22,7 @@ logger = logging.getLogger("api-backend.inference")
 class ParkingStateService:
     """Actualiza el estado de cada polígono y difunde métricas en tiempo real."""
 
-    CAPACITY_ALERT_THRESHOLD = 0.90
+    CAPACITY_ALERT_THRESHOLD = UMBRAL_CASI_LLENO
 
     def __init__(
         self,
@@ -220,6 +221,41 @@ class ParkingStateService:
             self._slots_by_lot.get(parking_lot_id, {}).values(),
             key=lambda cajon: cajon.slot_name,
         )
+
+    async def sincronizar_calibracion(
+        self, parking_lot_id: str, cajones: Sequence[Tuple[str, str]]
+    ) -> List[str]:
+        """Alinea los contadores con los polígonos recién recargados en `/cv-service` (PF-28).
+
+        `cajones` es la lista vigente de `(polygon_id, slot_name)`. Quita los cajones que ya
+        no existen (para que no sigan contando en los paneles LED), actualiza los nombres y
+        difunde `calibration_updated` con las métricas nuevas. Los cajones agregados aparecen
+        con la siguiente inferencia, que publica la primera observación de cada cajón.
+        Regresa los `polygon_id` eliminados.
+        """
+        vigentes = dict(cajones)
+        lot_slots = self._slots_by_lot.get(parking_lot_id, {})
+        eliminados = sorted(polygon_id for polygon_id in lot_slots if polygon_id not in vigentes)
+        for polygon_id in eliminados:
+            del lot_slots[polygon_id]
+        for polygon_id, registro in list(lot_slots.items()):
+            if registro.slot_name != vigentes[polygon_id]:
+                lot_slots[polygon_id] = replace(registro, slot_name=vigentes[polygon_id])
+
+        await self._ws_gateway.broadcast_state_update(
+            {
+                "event": "calibration_updated",
+                "parking_lot_id": parking_lot_id,
+                "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "polygons": [
+                    {"polygon_id": polygon_id, "slot_name": slot_name}
+                    for polygon_id, slot_name in cajones
+                ],
+                "removed_polygons": eliminados,
+                "metrics": self.get_lot_summary(parking_lot_id),
+            }
+        )
+        return eliminados
 
     async def actualizar_estado_manual(
         self, parking_lot_id: str, polygon_id: str, estado: str, id_usuario: int
@@ -423,4 +459,5 @@ class ParkingStateService:
             "barrier_net_vehicles": barrier_net,
             "occupancy_ratio": round(occupancy_ratio, 4),
             "high_occupancy_alert": occupancy_ratio >= self.CAPACITY_ALERT_THRESHOLD,
+            "saturation_level": nivel_saturacion(occupancy_ratio, total),
         }

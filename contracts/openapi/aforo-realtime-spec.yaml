@@ -32,6 +32,11 @@ info:
     - `parking_state_updated`: `{event, parking_lot_id, timestamp, frame_sequence, polygons[], metrics}`.
       `polygons[]` tiene los mismos campos que `PolygonSnapshot` (sin `updated_at`).
     - `barrier_pulse_updated`: `{event, parking_lot_id, barrier_id, pulse, timestamp, metrics}`.
+    - `calibration_updated` (PF-28): `{event, parking_lot_id, timestamp, polygons[], removed_polygons[], metrics}`.
+      Se emite al recargar polígonos en caliente; ver `calibracion-poligonos-spec.yaml`.
+
+    Todas las `metrics` incluyen `saturation_level` (`normal`, `casi_lleno` desde 90 %, `lleno` al 100 %),
+    la única regla de saturación que deben usar la app móvil y los paneles LED (RF-04).
 
     ## Orden recomendado para el cliente
 
@@ -146,6 +151,8 @@ components:
             occupied: {type: integer, example: 80}
             in_maneuver: {type: integer, example: 3}
             occupancy_ratio: {type: number, example: 0.6667}
+            saturation_level:
+              $ref: '#/components/schemas/NivelSaturacion'
         zonas:
           type: array
           items:
@@ -175,6 +182,14 @@ components:
         barrier_net_vehicles: {type: integer}
         occupancy_ratio: {type: number}
         high_occupancy_alert: {type: boolean}
+        saturation_level:
+          $ref: '#/components/schemas/NivelSaturacion'
+    NivelSaturacion:
+      type: string
+      enum: [normal, casi_lleno, lleno]
+      description: |
+        Nivel de saturación único (RF-04): `casi_lleno` desde 90 % de ocupación y `lleno` al 100 %.
+        Equivale a `warning` y `critical` en `client-app/src/utils/saturationLogic.js`.
     PolygonSnapshot:
       type: object
       required: [polygon_id, slot_name, state, manual_lock, updated_at]
