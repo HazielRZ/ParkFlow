@@ -13,7 +13,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Callable, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Iterable, List, Literal, Mapping, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -37,7 +37,7 @@ FORBIDDEN_HUMAN_CLASS_IDS = frozenset({0})
 
 @dataclass
 class FramePreprocessor:
-    """Mejora adaptativa de contraste (gamma + CLAHE + mediana) en RAM para noche/lluvia (RNF-07)."""
+    """Mejora adaptativa de contraste (gamma dinámico + supresión de reflejos + CLAHE) en RAM (RNF-07)."""
 
     mode: Literal["auto", "always", "off"] = "auto"
     luma_night_threshold: float = 85.0
@@ -45,15 +45,19 @@ class FramePreprocessor:
     clahe_clip_limit: float = 2.5
     clahe_tile_grid: Tuple[int, int] = (8, 8)
     denoise_kernel: int = 3
+    specular_clip_percentile: float = 98.5
     _gamma_lut: np.ndarray = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        inv_gamma = 1.0 / max(0.1, float(self.gamma))
-        table = np.array(
+        self._gamma_lut = self._build_gamma_lut(self.gamma)
+
+    @staticmethod
+    def _build_gamma_lut(gamma_val: float) -> np.ndarray:
+        inv_gamma = 1.0 / max(0.1, float(gamma_val))
+        return np.array(
             [((idx / 255.0) ** inv_gamma) * 255.0 for idx in range(256)],
             dtype=np.uint8,
         )
-        self._gamma_lut = table
 
     @classmethod
     def from_env(cls) -> "FramePreprocessor":
@@ -70,26 +74,42 @@ class FramePreprocessor:
             clahe_clip_limit=float(os.getenv("PARKFLOW_CLAHE_CLIP_LIMIT", "2.5")),
         )
 
+    def _compute_mean_luma(self, frame: np.ndarray) -> float:
+        if frame.ndim == 2:
+            return float(np.mean(frame))
+        return float(np.mean(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)))
+
     def should_enhance(self, frame: np.ndarray) -> bool:
         """Determina si conviene aplicar realce nocturno según la luminancia media."""
         if self.mode == "off":
             return False
         if self.mode == "always":
             return True
-        if frame.ndim == 2:
-            mean_luma = float(np.mean(frame))
+        return self._compute_mean_luma(frame) < self.luma_night_threshold
+
+    def _resolve_adaptive_gamma(self, mean_luma: float) -> np.ndarray:
+        """Ajusta exposición dinámicamente: mayor ganancia en noche cerrada, suave en penumbra."""
+        if mean_luma < 40.0:
+            dynamic_gamma = max(self.gamma, 1.65)
+        elif mean_luma < 65.0:
+            dynamic_gamma = max(self.gamma, 1.45)
         else:
-            mean_luma = float(np.mean(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)))
-        return mean_luma < self.luma_night_threshold
+            dynamic_gamma = self.gamma
+        if abs(dynamic_gamma - self.gamma) < 1e-3:
+            return self._gamma_lut
+        return self._build_gamma_lut(dynamic_gamma)
 
     def process(self, frame: np.ndarray) -> np.ndarray:
         """Aplica preprocesamiento en memoria RAM sin alterar el buffer de entrada."""
         if frame is None or frame.size == 0 or self.mode == "off":
             return frame
-        if not self.should_enhance(frame):
+        mean_luma = self._compute_mean_luma(frame)
+        if self.mode == "auto" and mean_luma >= self.luma_night_threshold:
             return frame
 
-        gamma_corrected = cv2.LUT(frame, self._gamma_lut)
+        lut = self._resolve_adaptive_gamma(mean_luma)
+        gamma_corrected = cv2.LUT(frame, lut)
+
         if gamma_corrected.ndim == 2:
             clahe = cv2.createCLAHE(
                 clipLimit=self.clahe_clip_limit,
@@ -99,6 +119,10 @@ class FramePreprocessor:
         else:
             lab = cv2.cvtColor(gamma_corrected, cv2.COLOR_BGR2LAB)
             l_chan, a_chan, b_chan = cv2.split(lab)
+            if 0.0 < self.specular_clip_percentile < 100.0:
+                p_high = float(np.percentile(l_chan, self.specular_clip_percentile))
+                if p_high > 200.0:
+                    l_chan = np.clip(l_chan, 0, int(p_high)).astype(np.uint8)
             clahe = cv2.createCLAHE(
                 clipLimit=self.clahe_clip_limit,
                 tileGridSize=self.clahe_tile_grid,
