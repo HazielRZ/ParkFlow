@@ -12,6 +12,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    Integer,
     SmallInteger,
     String,
     UniqueConstraint,
@@ -44,6 +45,10 @@ class Zone(Base):
     code: Mapped[str] = mapped_column(String(64), unique=True)  # = parking_lot_id del contrato
     name: Mapped[str] = mapped_column(String(100))
     camera_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    reference_width: Mapped[int] = mapped_column(Integer, server_default=text("1280"))
+    reference_height: Mapped[int] = mapped_column(Integer, server_default=text("720"))
+    calibration_version: Mapped[int] = mapped_column(Integer, server_default=text("1"))
+    normalized: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
 
     __table_args__ = (Index("ix_zones_campus_id", "campus_id"),)
 
@@ -56,6 +61,7 @@ class ParkingSpot(Base):
     polygon_key: Mapped[str] = mapped_column(String(64), unique=True)  # = polygon_id del contrato
     slot_name: Mapped[str] = mapped_column(String(20))  # A-01
     polygon: Mapped[list] = mapped_column(JSONB)  # [[x, y], ...] en píxeles de cámara
+    normalized: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

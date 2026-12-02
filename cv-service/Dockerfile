@@ -33,4 +33,4 @@ COPY config/ ./config/
 
 USER nobody
 
-CMD ["python", "-m", "src.client.async_publisher"]
+CMD ["python", "-m", "src.client.async_publisher", "--frames", "0"]

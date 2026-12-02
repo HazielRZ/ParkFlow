@@ -7,6 +7,7 @@ from typing import Optional
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from src.api.access_routes import build_access_router
 from src.api.aforo_routes import build_aforo_router
@@ -43,6 +44,14 @@ def create_app(
             "url": "https://polyformproject.org/licenses/noncommercial/1.0.0/",
         },
     )
+
+    reference_directory = Path("/reference")
+    if reference_directory.is_dir():
+        app.mount(
+            "/reference",
+            StaticFiles(directory=str(reference_directory)),
+            name="reference-frames",
+        )
 
     app.add_middleware(
         CORSMiddleware,

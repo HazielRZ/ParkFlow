@@ -21,6 +21,24 @@ import { SaturationBanner } from "../components/SaturationBanner.jsx";
 import { ZoneSchematicMap } from "../components/ZoneSchematicMap.jsx";
 import { SpotGuidanceView } from "../components/SpotGuidanceView.jsx";
 import { AnalyticsReportsView } from "../components/AnalyticsReportsView.jsx";
+import { DemoBottomSheet } from "../components/DemoBottomSheet.jsx";
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  CheckCircleIcon,
+  ClockIcon,
+  LayoutGridIcon,
+  LockIcon,
+  MoonIcon,
+  NavigationIcon,
+  ParkingSquareIcon,
+  SlidersIcon,
+  SparklesIcon,
+  SquareStopIcon,
+  SunIcon,
+  Volume2Icon,
+} from "../components/Icons.jsx";
 import { useParkingSocket } from "../hooks/useParkingSocket.js";
 import { useParkingAssignment } from "../hooks/useParkingAssignment.js";
 import { getEligibleLots } from "../utils/assignmentLogic.js";
@@ -50,7 +68,7 @@ const STATE_FILTERS = [
   { id: "Ocupado", label: "Ocupados", dotColor: "var(--occupied)" },
 ];
 
-export function DashboardView({ wsUrl }) {
+export function DashboardView({ wsUrl, authenticatedSession }) {
   const {
     parkingLotId,
     polygons: livePolygons,
@@ -80,6 +98,16 @@ export function DashboardView({ wsUrl }) {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speechNotice, setSpeechNotice] = useState("");
   const [theme, setTheme] = useState("light");
+
+  useEffect(() => {
+    if (authenticatedSession?.rol === "Administrador") {
+      setUserRole("admin");
+    } else if (authenticatedSession?.rol === "Vigilancia") {
+      setUserRole("staff");
+    } else {
+      setUserRole("student");
+    }
+  }, [authenticatedSession]);
 
   useEffect(() => {
     if (typeof document !== "undefined") {
@@ -829,7 +857,6 @@ export function DashboardView({ wsUrl }) {
                   </span>
                 </div>
               </div>
-            </section>
 
             {/* Banner prioritario automático de saturación >= 90% y 100% (RF-04 / CU-03) */}
             {activeSaturationAlert && (
@@ -1190,7 +1217,7 @@ export function DashboardView({ wsUrl }) {
             )}
           </>
         )}
-      </div>
+      </header>
 
       {/* Navbar flotante inferior tipo cápsula (border-radius: 9999px + blur 18px) */}
       <div className="pf-floating-nav-wrapper">
@@ -1253,6 +1280,17 @@ export function DashboardView({ wsUrl }) {
                 )}
               </span>
               <span>Mi guía</span>
+            </button>
+          )}
+
+          {authenticatedSession?.rol === "Administrador" && (
+            <button
+              type="button"
+              className="pf-nav-item"
+              onClick={() => { window.location.hash = "calibration"; }}
+            >
+              <span className="pf-nav-icon-circle" aria-hidden="true">✎</span>
+              <span>Calibrar</span>
             </button>
           )}
 

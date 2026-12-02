@@ -30,13 +30,11 @@ logger = logging.getLogger("cv-service.engine")
 
 
 class CalibracionIncompatibleError(ValueError):
-    """La calibración nueva es de otra cámara o de otro estacionamiento que el que se procesa."""
+    """Se intenta aplicar una calibración de otra cámara o estacionamiento."""
 
 
 @dataclass
 class ResumenRecarga:
-    """Qué cambió al recargar polígonos en caliente (PF-28)."""
-
     parking_lot_id: str
     camera_id: str
     cajones: int
@@ -44,7 +42,6 @@ class ResumenRecarga:
     eliminados: List[str] = field(default_factory=list)
     modificados: List[str] = field(default_factory=list)
     conservados: List[str] = field(default_factory=list)
-    aplicado_en: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def a_dict(self) -> Dict[str, Any]:
         return {
@@ -56,8 +53,65 @@ class ResumenRecarga:
             "eliminados": self.eliminados,
             "modificados": self.modificados,
             "conservados": self.conservados,
-            "aplicado_en": self.aplicado_en.isoformat().replace("+00:00", "Z"),
         }
+
+
+class CalibrationPoller:
+    """Consulta la calibración publicada y reconstruye el engine al cambiar de versión."""
+
+    def __init__(
+        self,
+        engine: "PolygonInferenceEngine",
+        *,
+        parking_lot_id: str,
+        poll_seconds: Optional[float] = None,
+    ) -> None:
+        self.engine = engine
+        self.parking_lot_id = parking_lot_id
+        self.poll_seconds = poll_seconds or float(
+            os.getenv("PARKFLOW_CALIBRATION_POLL_S", "10")
+        )
+        self.backend_url = os.getenv("PARKFLOW_BACKEND_URL", "http://localhost:8000").rstrip("/")
+        self.api_key = os.getenv("PARKFLOW_INTERNAL_API_KEY", "").strip()
+        self._running = False
+
+    def start(self) -> None:
+        self._running = True
+        import threading
+
+        thread = threading.Thread(target=self._loop, name="calibration-poller", daemon=True)
+        thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+
+    def _loop(self) -> None:
+        import httpx
+
+        while self._running:
+            try:
+                headers = {"X-Internal-API-Key": self.api_key} if self.api_key else {}
+                response = httpx.get(
+                    (
+                        f"{self.backend_url}/api/v1/internal/calibration/"
+                        f"{self.parking_lot_id}"
+                    ),
+                    params={"since_version": self.engine.calibration_version},
+                    headers=headers,
+                    timeout=5.0,
+                )
+                if response.status_code == 200:
+                    payload = response.json()
+                    self.engine.reload_calibration(payload)
+                elif response.status_code not in (304, 404):
+                    logger.warning(
+                        "No se pudo sincronizar calibración: HTTP %s",
+                        response.status_code,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Error consultando calibración: %s", exc)
+
+            time.sleep(self.poll_seconds)
 
 
 class PolygonInferenceEngine:
@@ -80,6 +134,7 @@ class PolygonInferenceEngine:
         on_batch: Optional[Callable[[FrameInferenceBatch], None]] = None,
     ) -> None:
         self.calibration = calibration
+        self.calibration_version = getattr(calibration, "version", 1)
         self.detector = detector or YoloVehicleDetector.from_env()
         self.preprocessor = preprocessor or FramePreprocessor.from_env()
         self.on_batch = on_batch
@@ -229,6 +284,73 @@ class PolygonInferenceEngine:
         calibration = load_polygon_calibration(polygons_path)
         return cls(calibration=calibration, detector=detector, on_batch=on_batch)
 
+    def reload_calibration(self, payload: dict) -> bool:
+        """Reemplaza geometría y máquinas FSM bajo un bloque de reconstrucción."""
+        import threading
+
+        lock = getattr(self, "_reload_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._reload_lock = lock
+        with lock:
+            version = int(payload.get("version", 0))
+            if version <= self.calibration_version:
+                return False
+
+            normalized_payload = dict(payload)
+            normalized_payload["spots"] = [
+                {
+                    "spot_id": spot["spot_id"],
+                    "slot_name": spot["slot_name"],
+                    "zone_id": spot.get("zone_id"),
+                    "vertices": spot["vertices"],
+                    "normalized": spot.get("normalized", payload.get("normalized", True)),
+                }
+                for spot in payload["spots"]
+            ]
+            new_calibration = load_polygon_calibration(normalized_payload)
+
+            old_defaults = {
+                "iou_free": float(os.getenv("PARKFLOW_IOU_FREE_THRESHOLD", "0.20")),
+                "iou_occupied": float(os.getenv("PARKFLOW_IOU_OCCUPIED_THRESHOLD", "0.50")),
+                "t_free": float(os.getenv("PARKFLOW_T_FREE_SECONDS", "2.0")),
+                "t_occupied": float(os.getenv("PARKFLOW_T_OCCUPIED_SECONDS", "3.0")),
+                "min_free": int(os.getenv("PARKFLOW_MIN_FREE_FRAMES", "2")),
+                "min_occupied": int(os.getenv("PARKFLOW_MIN_OCCUPIED_FRAMES", "2")),
+                "debounce": int(os.getenv("PARKFLOW_MANEUVER_DEBOUNCE_FRAMES", "1")),
+            }
+            new_fsms: dict[str, SlotTemporalStateMachine] = {}
+            for spot in new_calibration.spots:
+                new_fsms[spot.spot_id] = SlotTemporalStateMachine(
+                    polygon_id=spot.spot_id,
+                    slot_name=spot.slot_name,
+                    iou_free_threshold=(
+                        spot.iou_free_threshold
+                        if spot.iou_free_threshold is not None
+                        else old_defaults["iou_free"]
+                    ),
+                    iou_occupied_threshold=(
+                        spot.iou_occupied_threshold
+                        if spot.iou_occupied_threshold is not None
+                        else old_defaults["iou_occupied"]
+                    ),
+                    t_free_seconds=old_defaults["t_free"],
+                    t_occupied_seconds=old_defaults["t_occupied"],
+                    min_occupied_frames=old_defaults["min_occupied"],
+                    min_free_frames=old_defaults["min_free"],
+                    maneuver_debounce_frames=old_defaults["debounce"],
+                )
+
+            self.calibration = new_calibration
+            self._fsms = new_fsms
+            self.calibration_version = version
+            logger.info(
+                "Calibración recargada: versión=%s, cajones=%s",
+                version,
+                len(new_calibration.spots),
+            )
+            return True
+
     def process_frame(
         self,
         frame: np.ndarray,
@@ -359,6 +481,14 @@ def _run_cli(argv: Optional[List[str]] = None) -> int:
     )
 
     publisher_runner = None
+    calibration_poller = None
+    if not args.dry_run:
+        calibration_poller = CalibrationPoller(
+            engine,
+            parking_lot_id=calibration.parking_lot_id,
+        )
+        calibration_poller.start()
+
     if args.publish and not args.dry_run:
         from src.client.async_publisher import ThreadedAsyncPublisherRunner
 
@@ -391,8 +521,8 @@ def _run_cli(argv: Optional[List[str]] = None) -> int:
                     f"({batch.processing_ms:.2f} ms) | {summary} ..."
                 )
     finally:
-        if control_server is not None:
-            control_server.stop()
+        if calibration_poller is not None:
+            calibration_poller.stop()
         if publisher_runner is not None:
             metrics = publisher_runner.stop(drain_timeout=5.0)
             print(

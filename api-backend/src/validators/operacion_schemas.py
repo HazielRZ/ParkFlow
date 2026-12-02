@@ -6,6 +6,8 @@ from typing import List, Literal, Optional, Tuple
 from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
+from typing import List
+from shapely.geometry import Polygon
 
 
 class AccesoManualRequest(BaseModel):
@@ -38,6 +40,52 @@ class CalibracionCajonesRequest(BaseModel):
                 "umbral_iou_libre debe ser menor que umbral_iou_ocupado "
                 "(el rango intermedio corresponde a 'En maniobra')"
             )
+        return self
+
+
+class PoligonoCalibracionRequest(BaseModel):
+    spot_id: str = Field(min_length=1)
+    slot_name: str = Field(min_length=1)
+    vertices: List[List[float]] = Field(min_length=3)
+    zone_id: Optional[str] = Field(default=None, min_length=1)
+    normalized: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def validar_vertices(self) -> "PoligonoCalibracionRequest":
+        if any(len(vertex) != 2 for vertex in self.vertices):
+            raise ValueError("Cada vértice debe contener exactamente [x, y]")
+        if self.normalized is True:
+            if any(
+                not (0.0 <= float(vertex[0]) <= 1.0 and 0.0 <= float(vertex[1]) <= 1.0)
+                for vertex in self.vertices
+            ):
+                raise ValueError("Las coordenadas normalizadas deben estar dentro de [0, 1]")
+        polygon = Polygon([(float(vertex[0]), float(vertex[1])) for vertex in self.vertices])
+        if not polygon.is_valid:
+            raise ValueError(f"El polígono '{self.spot_id}' tiene geometría inválida")
+        if polygon.area <= 1e-8:
+            raise ValueError(f"El polígono '{self.spot_id}' debe tener área positiva")
+        if len(self.vertices) > 64:
+            raise ValueError(f"El polígono '{self.spot_id}' excede 64 vértices")
+        return self
+
+
+class CalibracionPoligonosRequest(BaseModel):
+    base_version: int = Field(ge=1)
+    camera_id: str = Field(min_length=1)
+    zone_id: str = Field(min_length=1)
+    reference_width: int = Field(default=1280, gt=0)
+    reference_height: int = Field(default=720, gt=0)
+    normalized: bool = True
+    spots: List[PoligonoCalibracionRequest] = Field(min_length=1)
+    
+    @model_validator(mode="after")
+    def validar_limites_globales(self) -> "CalibracionPoligonosRequest":
+        if len(self.spots) > 200:
+            raise ValueError("Una zona no puede contener más de 200 cajones")
+        spot_ids = [spot.spot_id for spot in self.spots]
+        if len(set(spot_ids)) != len(spot_ids):
+            raise ValueError("No se permiten spot_id duplicados")
         return self
 
 class PulsoBarreraRequest(BaseModel):

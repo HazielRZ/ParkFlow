@@ -209,3 +209,154 @@ def test_calibracion_rechaza_umbrales_invalidos(libre: float, ocupado: float) ->
 
     assert respuesta.status_code == 422
     assert client.app.state.calibracion_service.obtener(LOTE, POLIGONO) is None
+
+
+def _payload_poligonos(base_version: int = 1) -> dict:
+    return {
+        "base_version": base_version,
+        "camera_id": "e6f4776b-3122-4a0b-857e-3c22db92dcb1",
+        "zone_id": "C1N-Z1",
+        "reference_width": 1280,
+        "reference_height": 720,
+        "normalized": True,
+        "spots": [
+            {
+                "spot_id": "poly-itm-a01",
+                "slot_name": "A-01",
+                "zone_id": "C1N-Z1",
+                "normalized": True,
+                "vertices": [[0.078, 0.125], [0.203, 0.125], [0.203, 0.319], [0.078, 0.319]],
+            }
+        ],
+    }
+
+
+def test_poligonos_publican_version_normalizada_y_rechazan_version_base_antigua() -> None:
+    client = TestClient(create_app())
+    headers = _auth_header(client, CREDENCIALES_ADMIN)
+
+    publicada = client.put(
+        f"/api/calibracion/zones/{LOTE}/polygons",
+        json=_payload_poligonos(base_version=1),
+        headers=headers,
+    )
+    assert publicada.status_code == 200, publicada.text
+    assert publicada.json()["version"] == 1
+    assert publicada.json()["normalized"] is True
+
+    desactualizada = client.put(
+        f"/api/calibracion/zones/{LOTE}/polygons",
+        json=_payload_poligonos(base_version=1),
+        headers=headers,
+    )
+    assert desactualizada.status_code == 200
+    assert desactualizada.json()["version"] == 2
+
+    conflicto = client.put(
+        f"/api/calibracion/zones/{LOTE}/polygons",
+        json=_payload_poligonos(base_version=1),
+        headers=headers,
+    )
+    assert conflicto.status_code == 409
+    assert "desactualizada" in conflicto.json()["detail"]
+
+
+def test_poligonos_normalizados_rechazan_coordenadas_fuera_de_rango() -> None:
+    client = TestClient(create_app())
+    headers = _auth_header(client, CREDENCIALES_ADMIN)
+    payload = _payload_poligonos()
+    payload["spots"][0]["vertices"][0][0] = 1.2
+
+    respuesta = client.put(
+        f"/api/calibracion/zones/{LOTE}/polygons",
+        json=payload,
+        headers=headers,
+    )
+
+    assert respuesta.status_code == 422
+
+
+def test_calibracion_interna_devuelve_cambios_y_304_si_ya_esta_actualizada(monkeypatch) -> None:
+    client = TestClient(create_app())
+    monkeypatch.setenv("PARKFLOW_INTERNAL_API_KEY", "internal-test-key")
+    admin_headers = _auth_header(client, CREDENCIALES_ADMIN)
+
+    publicada = client.put(
+        f"/api/calibracion/zones/{LOTE}/polygons",
+        json=_payload_poligonos(base_version=1),
+        headers=admin_headers,
+    )
+    assert publicada.status_code == 200
+
+    actualizada = client.get(
+        f"/api/v1/internal/calibration/{LOTE}?since_version=0",
+        headers={"X-Internal-API-Key": "internal-test-key"},
+    )
+    assert actualizada.status_code == 200
+    assert actualizada.json()["version"] == 1
+
+    sin_cambios = client.get(
+        f"/api/v1/internal/calibration/{LOTE}?since_version=1",
+        headers={"X-Internal-API-Key": "internal-test-key"},
+    )
+    assert sin_cambios.status_code == 304
+
+
+def test_poligonos_rechazan_geometria_auto_intersectada() -> None:
+    client = TestClient(create_app())
+    headers = _auth_header(client, CREDENCIALES_ADMIN)
+    payload = _payload_poligonos()
+    payload["spots"][0]["vertices"] = [
+        [0.1, 0.1],
+        [0.4, 0.4],
+        [0.1, 0.4],
+        [0.4, 0.1],
+    ]
+
+    respuesta = client.put(
+        f"/api/calibracion/zones/{LOTE}/polygons",
+        json=payload,
+        headers=headers,
+    )
+
+    assert respuesta.status_code == 422
+
+
+def test_poligonos_rechazan_solapamiento_entre_cajones() -> None:
+    client = TestClient(create_app())
+    headers = _auth_header(client, CREDENCIALES_ADMIN)
+    payload = _payload_poligonos()
+    payload["spots"].append({
+        "spot_id": "poly-itm-a02",
+        "slot_name": "A-02",
+        "zone_id": "C1N-Z1",
+        "normalized": True,
+        "vertices": [[0.15, 0.15], [0.25, 0.15], [0.25, 0.25], [0.15, 0.25]],
+    })
+
+    respuesta = client.put(
+        f"/api/calibracion/zones/{LOTE}/polygons",
+        json=payload,
+        headers=headers,
+    )
+
+    assert respuesta.status_code == 422
+    assert "se solapan" in respuesta.json()["detail"]
+
+
+def test_calibracion_elimina_del_estado_cajones_faltantes() -> None:
+    client = _cliente_con_cajon("Libre")
+    headers = _auth_header(client, CREDENCIALES_ADMIN)
+    payload = _payload_poligonos()
+    payload["spots"][0]["spot_id"] = "poly-nuevo"
+    payload["spots"][0]["slot_name"] = "X-01"
+
+    respuesta = client.put(
+        f"/api/calibracion/zones/{LOTE}/polygons",
+        json=payload,
+        headers=headers,
+    )
+
+    assert respuesta.status_code == 200
+    servicio = client.app.state.parking_state_service
+    assert servicio.obtener_cajon(LOTE, POLIGONO) is None

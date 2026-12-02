@@ -34,16 +34,17 @@ services:
         condition: service_healthy
     environment:
       - PARKFLOW_INFERENCE_SCHEMA_PATH=/contracts/json-schema/inference-state.schema.json
+      - PARKFLOW_POLYGONS_PATH=/cv-config/polygons_itm_campus1.json
       # RNF-02: sobreescribir en despliegue real, nunca usar el valor dummy en producción.
       - PARKFLOW_JWT_SECRET_KEY=parkflow-itm-dummy-secret-key-CAMBIAR-EN-PRODUCCION
       - PARKFLOW_JWT_ALGORITHM=HS256
       - PARKFLOW_JWT_EXPIRE_MINUTES=60
       - PARKFLOW_DATABASE_URL=postgresql+psycopg://parkflow:${POSTGRES_PASSWORD:-parkflow_password}@db:5432/parkflow
-      # PF-28: recarga en caliente de polígonos en cv-service por la red interna.
-      - PARKFLOW_CV_SERVICE_URL=http://cv-service:8100
-      - PARKFLOW_CV_CONTROL_TOKEN=${PARKFLOW_CV_CONTROL_TOKEN:-parkflow-cv-control-dev}
+      - PARKFLOW_INTERNAL_API_KEY=${PARKFLOW_INTERNAL_API_KEY:-parkflow-internal-dev-key}
     volumes:
       - ./contracts:/contracts:ro
+      - ./cv-service/config:/cv-config:ro
+      - parkflow-reference:/reference:ro
     networks:
       - cv-ingestion-net
       - client-realtime-net
@@ -66,12 +67,10 @@ services:
     environment:
       - PARKFLOW_BACKEND_URL=http://api-backend:8000
       - PARKFLOW_INFERENCE_SCHEMA_PATH=/contracts/json-schema/inference-state.schema.json
-      # PF-28: stream continuo + servidor interno de recarga en caliente de polígonos.
-      - PARKFLOW_MAX_FRAMES=0
-      - PARKFLOW_CV_CONTROL_PORT=8100
-      - PARKFLOW_CV_CONTROL_TOKEN=${PARKFLOW_CV_CONTROL_TOKEN:-parkflow-cv-control-dev}
+      - PARKFLOW_INTERNAL_API_KEY=${PARKFLOW_INTERNAL_API_KEY:-parkflow-internal-dev-key}
     volumes:
       - ./contracts:/contracts:ro
+      - parkflow-reference:/reference
     networks:
       - cv-ingestion-net
     restart: always
@@ -104,6 +103,7 @@ services:
 
 volumes:
   parkflow-pgdata:
+  parkflow-reference:
 
 networks:
   cv-ingestion-net:

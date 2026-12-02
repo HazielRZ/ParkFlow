@@ -101,6 +101,7 @@ class ParkingZoneCalibration(BaseModel):
     reference_width: int = Field(default=1280, gt=0)
     reference_height: int = Field(default=720, gt=0)
     normalized: bool = Field(default=False)
+    version: int = Field(default=1, ge=1)
     spots: List[CalibratedSpotPolygon] = Field(..., min_length=1)
 
     @model_validator(mode="after")
