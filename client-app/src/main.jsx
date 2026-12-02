@@ -6,6 +6,8 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { DashboardView } from "./views/DashboardView.jsx";
+import { LedDisplayView } from "./views/LedDisplayView.jsx";
+import { parseLedParams } from "./utils/ledDisplay.js";
 import "./tokens.css";
 import "./styles.css";
 
@@ -23,9 +25,11 @@ function registerServiceWorker() {
 const container = document.getElementById("root");
 if (container) {
   const root = createRoot(container);
+  // PF-23: /?display=led abre la vista quiosco para Paneles LED.
+  const { isLed } = parseLedParams(window.location.search);
   root.render(
     <React.StrictMode>
-      <DashboardView />
+      {isLed ? <LedDisplayView /> : <DashboardView />}
     </React.StrictMode>
   );
 }

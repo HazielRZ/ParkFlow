@@ -1,0 +1,178 @@
+/* PF-23: vista quiosco para Paneles LED. Paleta propia de alto contraste (fondo negro). */
+.led-screen {
+  --led-bg: #000000;
+  --led-fg: #ffffff;
+  --led-muted: #c9d1d9;
+  --led-ok: #22ff6e;
+  --led-warn: #ffc400;
+  --led-danger: #ff3b30;
+
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: clamp(0.75rem, 2.5vw, 2.5rem);
+  display: flex;
+  flex-direction: column;
+  gap: clamp(0.75rem, 2vw, 2rem);
+  background: var(--led-bg);
+  color: var(--led-fg);
+  font-family: var(--font-sans, "Inter", system-ui, sans-serif);
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+.led-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.led-campus {
+  margin: 0;
+  font-size: clamp(1rem, 2.4vw, 2.4rem);
+  color: var(--led-muted);
+  text-transform: uppercase;
+}
+
+.led-lot-name {
+  margin: 0;
+  font-size: clamp(1.6rem, 5vw, 5rem);
+  line-height: 1.05;
+}
+
+.led-conn {
+  padding: 0.25rem 0.8rem;
+  border: 2px solid var(--led-danger);
+  border-radius: 999px;
+  color: var(--led-danger);
+  font-size: clamp(0.8rem, 1.6vw, 1.5rem);
+  white-space: nowrap;
+}
+
+.led-conn[data-online="true"] {
+  border-color: var(--led-ok);
+  color: var(--led-ok);
+}
+
+.led-alert {
+  padding: clamp(0.6rem, 1.8vw, 1.6rem) 1rem;
+  border-radius: 1rem;
+  text-align: center;
+  font-size: clamp(1.6rem, 6vw, 6rem);
+  line-height: 1.1;
+  color: #000000;
+  background: var(--led-warn);
+  animation: led-blink 1s steps(2, start) infinite;
+}
+
+.led-alert[data-level="full"] {
+  background: var(--led-danger);
+  color: #ffffff;
+}
+
+.led-total {
+  display: flex;
+  align-items: baseline;
+  gap: clamp(0.75rem, 2vw, 2rem);
+}
+
+.led-total-number {
+  font-size: clamp(5rem, 22vw, 22rem);
+  line-height: 0.9;
+  color: var(--led-ok);
+  font-variant-numeric: tabular-nums;
+}
+
+.led-screen[data-level="almost_full"] .led-total-number {
+  color: var(--led-warn);
+}
+
+.led-screen[data-level="full"] .led-total-number {
+  color: var(--led-danger);
+}
+
+.led-total-label {
+  font-size: clamp(1.4rem, 4.5vw, 4.5rem);
+  color: var(--led-muted);
+}
+
+.led-zones {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: clamp(0.5rem, 1.5vw, 1.5rem);
+}
+
+.led-zone {
+  display: grid;
+  gap: 0.2rem;
+  padding: clamp(0.6rem, 1.6vw, 1.6rem);
+  border: 4px solid var(--led-ok);
+  border-radius: 1rem;
+}
+
+.led-zone[data-status="limited"] {
+  border-color: var(--led-warn);
+}
+
+.led-zone[data-status="full"] {
+  border-color: var(--led-danger);
+}
+
+.led-zone-name {
+  font-size: clamp(1.1rem, 2.6vw, 2.6rem);
+  text-transform: uppercase;
+}
+
+.led-zone-free {
+  font-size: clamp(3rem, 10vw, 10rem);
+  line-height: 1;
+  color: var(--led-ok);
+  font-variant-numeric: tabular-nums;
+}
+
+.led-zone[data-status="limited"] .led-zone-free {
+  color: var(--led-warn);
+}
+
+.led-zone[data-status="full"] .led-zone-free {
+  color: var(--led-danger);
+}
+
+.led-zone-status {
+  font-size: clamp(0.9rem, 1.8vw, 1.8rem);
+  color: var(--led-muted);
+}
+
+.led-dots {
+  display: flex;
+  justify-content: center;
+  gap: 0.6rem;
+  margin-top: auto;
+}
+
+.led-dot {
+  width: clamp(0.6rem, 1.2vw, 1.2rem);
+  height: clamp(0.6rem, 1.2vw, 1.2rem);
+  border-radius: 999px;
+  background: #4b5563;
+}
+
+.led-dot[data-active="true"] {
+  background: var(--led-fg);
+}
+
+@keyframes led-blink {
+  50% {
+    opacity: 0.15;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .led-alert {
+    animation: none;
+    outline: 6px solid var(--led-fg);
+  }
+}
