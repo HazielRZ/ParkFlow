@@ -20,12 +20,16 @@ from src.models.campus import campus_configurados
 from src.services.aforo_service import AforoService
 from src.services.audit_service import auditoria_service
 from src.services.calibracion_service import CalibracionService
+from src.services.cv_control_client import CvControlClient
 from src.services.parking_state_service import ParkingStateService
 from src.validators.schema_validator import InferenceSchemaValidator
 from src.websocket.gateway import ConnectionManager
 
 
-def create_app(schema_path: Optional[Path] = None) -> FastAPI:
+def create_app(
+    schema_path: Optional[Path] = None,
+    cv_control_client: Optional[CvControlClient] = None,
+) -> FastAPI:
     """Inicializa la aplicación FastAPI con validación de contratos INT-SW-01."""
     app = FastAPI(
         title="ParkFlow CV to Backend Ingestion API",
@@ -75,7 +79,9 @@ def create_app(schema_path: Optional[Path] = None) -> FastAPI:
     app.include_router(build_auth_router())
     app.include_router(
         build_calibration_router(
-            state_service=state_service, calibracion_service=calibracion_service
+            state_service=state_service,
+            calibracion_service=calibracion_service,
+            cv_control=cv_control_client or CvControlClient.from_env(),
         )
     )
     app.include_router(build_access_router(state_service=state_service))

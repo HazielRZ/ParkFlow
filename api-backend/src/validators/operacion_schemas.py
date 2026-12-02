@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import List, Literal, Optional, Tuple
+from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 from typing import List
@@ -111,3 +112,41 @@ class LiberarBloqueoRequest(BaseModel):
     parking_lot_id: str = Field(min_length=1)
     polygon_id: str = Field(min_length=1)
     motivo: str = Field(default="Liberación manual", min_length=3, max_length=255)
+
+
+class SpotPoligonoRequest(BaseModel):
+    """Polígono de un cajón dibujado en el Dashboard (PF-28)."""
+
+    # Mismos límites que `parking_spots.polygon_key` y `parking_spots.slot_name` (PF-12).
+    spot_id: str = Field(min_length=1, max_length=64)
+    slot_name: str = Field(min_length=1, max_length=20)
+    zone_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    vertices: List[Tuple[float, float]] = Field(min_length=3)
+    iou_free_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    iou_occupied_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+
+class PoligonosCalibracionRequest(BaseModel):
+    """Calibración completa de una cámara para recargar en caliente en `/cv-service` (PF-28).
+
+    La geometría (área positiva, polígono válido) la valida `/cv-service`; aquí se revisa
+    la forma del JSON para no reenviar basura.
+    """
+
+    # Se escribe en la bitácora: sin separadores (`,` `=`), igual que la placa.
+    parking_lot_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    camera_id: UUID
+    zone_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    reference_width: int = Field(default=1280, gt=0)
+    reference_height: int = Field(default=720, gt=0)
+    normalized: bool = False
+    spots: List[SpotPoligonoRequest] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validar_ids_unicos(self) -> "PoligonosCalibracionRequest":
+        vistos = set()
+        for spot in self.spots:
+            if spot.spot_id in vistos:
+                raise ValueError(f"spot_id repetido: '{spot.spot_id}'")
+            vistos.add(spot.spot_id)
+        return self

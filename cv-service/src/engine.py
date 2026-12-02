@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import threading
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
@@ -17,7 +19,9 @@ from src.detector.yolo_detector import FramePreprocessor, YoloVehicleDetector
 from src.models import FrameInferenceBatch, SpotInferenceResult
 from src.polygon_mapper.iou_evaluator import PolygonIoUEvaluator
 from src.polygon_mapper.polygon_loader import (
+    CalibratedSpotPolygon,
     ParkingZoneCalibration,
+    default_polygons_config_path,
     load_polygon_calibration,
 )
 from src.state_machine.temporal_fsm import SlotTemporalStateMachine
@@ -99,6 +103,7 @@ class PolygonInferenceEngine:
         min_occupied_frames: Optional[int] = None,
         min_free_frames: Optional[int] = None,
         maneuver_debounce_frames: Optional[int] = None,
+        iou_smoothing_alpha: Optional[float] = None,
         on_batch: Optional[Callable[[FrameInferenceBatch], None]] = None,
     ) -> None:
         self.calibration = calibration
@@ -142,28 +147,104 @@ class PolygonInferenceEngine:
             if maneuver_debounce_frames is not None
             else int(os.getenv("PARKFLOW_MANEUVER_DEBOUNCE_FRAMES", "1"))
         )
+        default_smoothing_alpha = (
+            float(iou_smoothing_alpha)
+            if iou_smoothing_alpha is not None
+            else float(os.getenv("PARKFLOW_IOU_SMOOTHING_ALPHA", "1.0"))
+        )
 
-        self._fsms: dict[str, SlotTemporalStateMachine] = {}
-        for spot in calibration.spots:
-            self._fsms[spot.spot_id] = SlotTemporalStateMachine(
-                polygon_id=spot.spot_id,
-                slot_name=spot.slot_name,
-                iou_free_threshold=(
-                    spot.iou_free_threshold
-                    if spot.iou_free_threshold is not None
-                    else default_iou_free
-                ),
-                iou_occupied_threshold=(
-                    spot.iou_occupied_threshold
-                    if spot.iou_occupied_threshold is not None
-                    else default_iou_occ
-                ),
-                t_free_seconds=default_t_free,
-                t_occupied_seconds=default_t_occ,
-                min_occupied_frames=default_min_occ_frames,
-                min_free_frames=default_min_free_frames,
-                maneuver_debounce_frames=default_debounce,
+        # Se guardan para crear las máquinas de estados de cajones agregados en una recarga.
+        self._iou_free_default = default_iou_free
+        self._iou_occupied_default = default_iou_occ
+        self._parametros_fsm: Dict[str, Any] = {
+            "t_free_seconds": default_t_free,
+            "t_occupied_seconds": default_t_occ,
+            "min_occupied_frames": default_min_occ_frames,
+            "min_free_frames": default_min_free_frames,
+            "maneuver_debounce_frames": default_debounce,
+        }
+        # Protege `calibration` y `_fsms`: una recarga solo se aplica entre dos frames.
+        self._lock = threading.Lock()
+        self._fsms: dict[str, SlotTemporalStateMachine] = {
+            spot.spot_id: self._crear_fsm(spot) for spot in calibration.spots
+        }
+
+    def _umbrales(self, spot: CalibratedSpotPolygon) -> Tuple[float, float]:
+        libre = spot.iou_free_threshold if spot.iou_free_threshold is not None else self._iou_free_default
+        ocupado = (
+            spot.iou_occupied_threshold
+            if spot.iou_occupied_threshold is not None
+            else self._iou_occupied_default
+        )
+        return libre, ocupado
+
+    def _crear_fsm(self, spot: CalibratedSpotPolygon) -> SlotTemporalStateMachine:
+        libre, ocupado = self._umbrales(spot)
+        return SlotTemporalStateMachine(
+            polygon_id=spot.spot_id,
+            slot_name=spot.slot_name,
+            iou_free_threshold=libre,
+            iou_occupied_threshold=ocupado,
+            **self._parametros_fsm,
+        )
+
+    def recargar_calibracion(self, nueva: ParkingZoneCalibration) -> ResumenRecarga:
+        """Reemplaza los polígonos en caliente, entre un frame y el siguiente (PF-28).
+
+        El stream de video no se toca: solo cambia qué polígonos se evalúan desde el
+        siguiente frame. Los cajones que siguen existiendo conservan su máquina de estados
+        (un cajón Ocupado sigue Ocupado aunque cambien sus vértices o umbrales); los nuevos
+        empiezan en Libre y los eliminados dejan de evaluarse.
+
+        Lanza `CalibracionIncompatibleError` si la calibración es de otra cámara o de otro
+        estacionamiento; en ese caso no cambia nada.
+        """
+        with self._lock:
+            actual = self.calibration
+            if (
+                nueva.camera_id != actual.camera_id
+                or nueva.parking_lot_id != actual.parking_lot_id
+            ):
+                raise CalibracionIncompatibleError(
+                    f"La calibración es de '{nueva.parking_lot_id}' / cámara {nueva.camera_id}, "
+                    f"pero este proceso atiende '{actual.parking_lot_id}' / cámara {actual.camera_id}."
+                )
+
+            previos = {spot.spot_id: spot for spot in actual.spots}
+            resumen = ResumenRecarga(
+                parking_lot_id=nueva.parking_lot_id,
+                camera_id=str(nueva.camera_id),
+                cajones=len(nueva.spots),
             )
+            fsms: dict[str, SlotTemporalStateMachine] = {}
+            for spot in nueva.spots:
+                previo = previos.get(spot.spot_id)
+                if previo is None:
+                    fsms[spot.spot_id] = self._crear_fsm(spot)
+                    resumen.agregados.append(spot.spot_id)
+                    continue
+                fsm = self._fsms[spot.spot_id]
+                fsm.slot_name = spot.slot_name
+                fsm.iou_free_threshold, fsm.iou_occupied_threshold = self._umbrales(spot)
+                fsms[spot.spot_id] = fsm
+                if previo.model_dump() == spot.model_dump():
+                    resumen.conservados.append(spot.spot_id)
+                else:
+                    resumen.modificados.append(spot.spot_id)
+            resumen.eliminados = [spot_id for spot_id in previos if spot_id not in fsms]
+
+            self.calibration = nueva
+            self._fsms = fsms
+
+        logger.info(
+            "Polígonos recargados en caliente para %s: %d cajones (+%d / -%d / ~%d)",
+            nueva.parking_lot_id,
+            resumen.cajones,
+            len(resumen.agregados),
+            len(resumen.eliminados),
+            len(resumen.modificados),
+        )
+        return resumen
 
     @classmethod
     def from_env(
@@ -269,30 +350,33 @@ class PolygonInferenceEngine:
         ts_mono = monotonic_ts if monotonic_ts is not None else time.monotonic()
 
         results: List[SpotInferenceResult] = []
-        for spot in self.calibration.spots:
-            vertices = spot.resolve_pixels(width, height)
-            overlap = PolygonIoUEvaluator.evaluate_spot(vertices, detections)
-            state = self._fsms[spot.spot_id].evaluate(overlap.iou_ratio, ts_mono)
-            results.append(
-                SpotInferenceResult(
-                    spot_id=spot.spot_id,
-                    slot_name=spot.slot_name,
-                    zone_id=spot.zone_id,
-                    status=state,
-                    iou=overlap.iou_ratio,
-                    coverage=overlap.coverage_ratio,
-                    confidence=overlap.confidence,
-                    vehicle_class=overlap.vehicle_type,
-                    detected_at=ts_utc,
-                    frame_sequence=frame_sequence,
+        # Todo el frame se evalúa con una sola versión de los polígonos (PF-28).
+        with self._lock:
+            calibration = self.calibration
+            for spot in calibration.spots:
+                vertices = spot.resolve_pixels(width, height)
+                overlap = PolygonIoUEvaluator.evaluate_spot(vertices, detections)
+                state = self._fsms[spot.spot_id].evaluate(overlap.iou_ratio, ts_mono)
+                results.append(
+                    SpotInferenceResult(
+                        spot_id=spot.spot_id,
+                        slot_name=spot.slot_name,
+                        zone_id=spot.zone_id,
+                        status=state,
+                        iou=overlap.iou_ratio,
+                        coverage=overlap.coverage_ratio,
+                        confidence=overlap.confidence,
+                        vehicle_class=overlap.vehicle_type,
+                        detected_at=ts_utc,
+                        frame_sequence=frame_sequence,
+                    )
                 )
-            )
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         batch = FrameInferenceBatch(
-            camera_id=self.calibration.camera_id,
-            parking_lot_id=self.calibration.parking_lot_id,
-            zone_id=self.calibration.zone_id,
+            camera_id=calibration.camera_id,
+            parking_lot_id=calibration.parking_lot_id,
+            zone_id=calibration.zone_id,
             frame_sequence=frame_sequence,
             detected_at=ts_utc,
             results=results,
@@ -328,7 +412,23 @@ def _run_cli(argv: Optional[List[str]] = None) -> int:
         help="Fuente de video: rtsp://..., ruta .mp4, índice de cámara o synthetic:day|synthetic:night_rain",
     )
     parser.add_argument("--polygons", type=Path, default=None, help="Ruta a JSON de polígonos")
-    parser.add_argument("--frames", type=int, default=10, help="Número máximo de frames a procesar")
+    parser.add_argument(
+        "--frames",
+        type=int,
+        default=10,
+        help="Número máximo de frames a procesar (0 = continuo, sin límite)",
+    )
+    parser.add_argument(
+        "--control-port",
+        type=int,
+        default=int(os.getenv("PARKFLOW_CV_CONTROL_PORT", "0") or 0),
+        help="Puerto del servidor de recarga en caliente de polígonos (PF-28); 0 = desactivado",
+    )
+    parser.add_argument(
+        "--control-host",
+        default=os.getenv("PARKFLOW_CV_CONTROL_HOST", "0.0.0.0"),
+        help="Interfaz del servidor de recarga en caliente",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -343,12 +443,14 @@ def _run_cli(argv: Optional[List[str]] = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     calibration = load_polygon_calibration(args.polygons)
+    is_adverse = "night" in args.source or "rain" in args.source
     engine = PolygonInferenceEngine(
         calibration=calibration,
         t_free_seconds=0.5 if args.source.startswith("synthetic") else None,
         t_occupied_seconds=0.5 if args.source.startswith("synthetic") else None,
         min_occupied_frames=2 if args.source.startswith("synthetic") else None,
         min_free_frames=2 if args.source.startswith("synthetic") else None,
+        iou_smoothing_alpha=0.70 if is_adverse else None,
     )
 
     publisher_runner = None
@@ -366,9 +468,21 @@ def _run_cli(argv: Optional[List[str]] = None) -> int:
         publisher_runner = ThreadedAsyncPublisherRunner.from_env()
         publisher_runner.start()
 
+    control_server = None
+    if args.control_port:
+        from src.control.hot_reload_server import CalibrationControlServer
+
+        control_server = CalibrationControlServer(
+            engine,
+            polygons_path=args.polygons or default_polygons_config_path(),
+            host=args.control_host,
+            port=args.control_port,
+            token=os.getenv("PARKFLOW_CV_CONTROL_TOKEN"),
+        ).start()
+
     try:
         with VideoSourceReader(args.source, calibration=calibration) as reader:
-            for batch in engine.iter_stream(reader, max_frames=args.frames):
+            for batch in engine.iter_stream(reader, max_frames=args.frames or None):
                 if publisher_runner is not None:
                     publisher_runner.submit(batch)
                 summary = ", ".join(

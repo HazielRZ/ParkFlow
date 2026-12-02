@@ -57,6 +57,25 @@ python scripts/evaluate_accuracy.py
 python scripts/benchmark_latency.py
 ```
 
+## Recarga en caliente de polígonos (PF-28 · RF-06)
+
+Los polígonos que se dibujan en el Dashboard se aplican **sin reiniciar el proceso ni cortar el stream RTSP**. Contrato: [`contracts/openapi/calibracion-poligonos-spec.yaml`](../contracts/openapi/calibracion-poligonos-spec.yaml).
+
+```bash
+# Stream continuo con servidor de control en el puerto 8100
+PARKFLOW_CV_CONTROL_TOKEN=secreto python -m src.engine --publish --source rtsp://... --frames 0 --control-port 8100
+```
+
+- **Servidor de control** (`src/control/hot_reload_server.py`): usa `http.server` de la librería estándar, sin dependencias nuevas, y corre en un hilo junto al stream. Rutas: `GET /health`, `GET /calibracion/poligonos` (calibración vigente) y `PUT /calibracion/poligonos` (aplicar una nueva). Lo llama `/api-backend` por la red interna `cv-ingestion-net`, nunca el navegador.
+- **Cómo se aplica** (`PolygonInferenceEngine.recargar_calibracion`): entre un frame y el siguiente, protegido con un lock. Los cajones que siguen existiendo conservan su estado (un cajón Ocupado sigue Ocupado aunque cambien sus vértices o umbrales); los nuevos empiezan en `Libre` y los eliminados dejan de evaluarse. Una calibración de otra cámara o estacionamiento se rechaza con `409`, y una inválida con `422`; en los dos casos no cambia nada.
+- **Persistencia**: la calibración aceptada se guarda de forma atómica (temporal + renombrado) en el archivo de polígonos (`--polygons` o `PARKFLOW_POLYGONS_PATH`), así sobrevive a un reinicio.
+
+| Variable | Para qué |
+| :--- | :--- |
+| `PARKFLOW_CV_CONTROL_PORT` | Puerto del servidor de control (`0` o sin definir = apagado) |
+| `PARKFLOW_CV_CONTROL_TOKEN` | Si se define, el encabezado `X-ParkFlow-Token` debe traer este valor |
+| `PARKFLOW_MAX_FRAMES` | Frames que procesa `async_publisher` (`0` = continuo; por defecto 20) |
+
 ## Reglas de Aislamiento (`RNF-05`) y Privacidad (`OT-01`)
 
 - Este servicio **no importa código fuente** de `/api-backend` ni de `/client-app`.

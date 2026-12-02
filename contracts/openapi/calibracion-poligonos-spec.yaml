@@ -1,0 +1,285 @@
+openapi: 3.0.3
+info:
+  title: ParkFlow — Recarga en caliente de polígonos calibrados (PF-28)
+  version: 1.0.0
+  description: |
+    Contrato para guardar los polígonos dibujados en el Dashboard operativo y aplicarlos en
+    `/cv-service` **sin reiniciar ni cortar el stream RTSP**.
+    Trazabilidad ERS: RF-06 (calibración y mapeo de cajones), INT-UI-02 (Dashboard),
+    INT-UI-03 (paneles LED) y RF-04 (alerta de saturación ≥ 90 %).
+
+    ## Flujo
+
+    1. El Dashboard (`/client-app`, rol Administrador) manda `PUT /api/calibracion/poligonos` a `/api-backend`.
+    2. `/api-backend` reenvía la calibración a `/cv-service` por la red interna
+       (`PUT {PARKFLOW_CV_SERVICE_URL}/calibracion/poligonos`, encabezado `X-ParkFlow-Token`).
+    3. `/cv-service` la valida (geometría, IDs, umbrales), la aplica **entre un frame y el siguiente**
+       y la guarda en su archivo de polígonos, para que también sobreviva a un reinicio.
+       Los cajones que siguen existiendo conservan su estado; los nuevos empiezan en `Libre`.
+    4. `/api-backend` quita de sus contadores los cajones eliminados, actualiza los nombres y difunde
+       el evento WebSocket `calibration_updated` (ver abajo). Los cajones nuevos llegan solos con
+       la siguiente inferencia de `/cv-service`, que publica la primera observación de cada cajón.
+
+    ## Evento WebSocket `calibration_updated`
+
+    Se difunde por los canales de aforo (`/ws/parking-states`, `/ws/campus/{campus_id}`,
+    `/ws/campus/{campus_id}/zonas/{zona_id}`; ver `aforo-realtime-spec.yaml`):
+
+    ```json
+    {
+      "event": "calibration_updated",
+      "parking_lot_id": "ITM-CAMPUS1-EST-NORTE",
+      "timestamp": "2026-12-01T18:00:00Z",
+      "polygons": [{"polygon_id": "poly-itm-a01", "slot_name": "A-01"}],
+      "removed_polygons": ["poly-itm-a09"],
+      "metrics": { "...": "mismas métricas de aforo, incluido saturation_level" }
+    }
+    ```
+
+    Los paneles LED y la app móvil deben reemplazar sus contadores con `metrics` y quitar de la
+    vista los `removed_polygons`.
+
+    ## Nivel de saturación único (RF-04)
+
+    Todas las `metrics` de aforo incluyen `saturation_level`, calculado una sola vez en
+    `/api-backend` para que el móvil y los paneles LED muestren lo mismo:
+
+    | `saturation_level` | Regla | Mensaje sugerido | Equivale en `saturationLogic.js` |
+    | :--- | :--- | :--- | :--- |
+    | `normal` | ocupación < 90 % (o sin cajones) | — | sin alerta |
+    | `casi_lleno` | 90 % ≤ ocupación < 100 % | ESTACIONAMIENTO CASI LLENO | `warning` |
+    | `lleno` | ocupación ≥ 100 % | ESTACIONAMIENTO LLENO | `critical` |
+paths:
+  /api/calibracion/poligonos:
+    get:
+      summary: Calibración de polígonos vigente en /cv-service (para cargar el editor del Dashboard)
+      operationId: obtenerPoligonosCalibrados
+      tags: [Calibracion]
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Calibración vigente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibracionPoligonos'
+        '401':
+          description: Sin token o token inválido.
+        '403':
+          description: El rol no es Administrador.
+        '503':
+          description: /cv-service no está disponible.
+    put:
+      summary: Guardar polígonos y recargarlos en caliente en /cv-service
+      operationId: recargarPoligonosCalibrados
+      tags: [Calibracion]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CalibracionPoligonos'
+      responses:
+        '200':
+          description: Polígonos aplicados en /cv-service y contadores sincronizados.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mensaje, parking_lot_id, recarga, metrics]
+                properties:
+                  mensaje:
+                    type: string
+                    example: Polígonos recargados en caliente
+                  parking_lot_id:
+                    type: string
+                    example: ITM-CAMPUS1-EST-NORTE
+                  recarga:
+                    $ref: '#/components/schemas/ResumenRecarga'
+                  eliminados_del_aforo:
+                    type: array
+                    items: {type: string}
+                    description: Cajones quitados de los contadores del backend.
+                  metrics:
+                    type: object
+                    description: Métricas de aforo de la zona después de sincronizar (incluye `saturation_level`).
+                  actualizado_por:
+                    type: string
+                    example: admin@morelia.tecnm.mx
+        '401':
+          description: Sin token o token inválido.
+        '403':
+          description: El rol no es Administrador.
+        '409':
+          description: La calibración es de otra cámara o de otro estacionamiento que el que procesa /cv-service.
+        '422':
+          description: Calibración inválida (menos de 3 vértices, área cero, IDs repetidos, umbrales invertidos).
+        '503':
+          description: /cv-service no está disponible; no se aplicó ningún cambio.
+  /calibracion/poligonos:
+    servers:
+      - url: http://cv-service:8100
+        description: API interna de control de /cv-service (solo red interna cv-ingestion-net)
+    get:
+      summary: "[Interno /cv-service] Calibración vigente"
+      operationId: cvObtenerCalibracion
+      tags: [cv-service interno]
+      parameters:
+        - $ref: '#/components/parameters/TokenInterno'
+      responses:
+        '200':
+          description: Calibración vigente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalibracionPoligonos'
+        '401':
+          description: Token interno ausente o incorrecto.
+    put:
+      summary: "[Interno /cv-service] Aplicar calibración en caliente"
+      operationId: cvRecargarCalibracion
+      tags: [cv-service interno]
+      parameters:
+        - $ref: '#/components/parameters/TokenInterno'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CalibracionPoligonos'
+      responses:
+        '200':
+          description: Calibración aplicada entre frames, sin detener el stream.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResumenRecarga'
+        '400':
+          description: El cuerpo no es JSON válido.
+        '401':
+          description: Token interno ausente o incorrecto.
+        '409':
+          description: La calibración es de otra cámara o de otro estacionamiento.
+        '413':
+          description: El cuerpo excede 1 MB.
+        '422':
+          description: La calibración no pasa la validación.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    TokenInterno:
+      name: X-ParkFlow-Token
+      in: header
+      required: false
+      description: Obligatorio cuando /cv-service define `PARKFLOW_CV_CONTROL_TOKEN`.
+      schema:
+        type: string
+  schemas:
+    CalibracionPoligonos:
+      type: object
+      description: Mismo formato que `cv-service/config/polygons_itm_campus1.json`.
+      required: [parking_lot_id, camera_id, spots]
+      properties:
+        parking_lot_id:
+          type: string
+          example: ITM-CAMPUS1-EST-NORTE
+        camera_id:
+          type: string
+          format: uuid
+          example: e6f4776b-3122-4a0b-857e-3c22db92dcb1
+        zone_id:
+          type: string
+          nullable: true
+          example: C1N-Z1
+        reference_width:
+          type: integer
+          minimum: 1
+          default: 1280
+        reference_height:
+          type: integer
+          minimum: 1
+          default: 720
+        normalized:
+          type: boolean
+          default: false
+          description: Si es true, los vértices van en [0, 1] relativos al tamaño del frame.
+        spots:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SpotPoligono'
+    SpotPoligono:
+      type: object
+      required: [spot_id, slot_name, vertices]
+      properties:
+        spot_id:
+          type: string
+          description: Igual a `polygon_id` en el contrato INT-SW-01.
+          example: poly-itm-a01
+        slot_name:
+          type: string
+          example: A-01
+        zone_id:
+          type: string
+          nullable: true
+        vertices:
+          type: array
+          minItems: 3
+          description: Vértices [x, y] en píxeles (o normalizados). El polígono debe tener área positiva.
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items: {type: number}
+          example: [[100, 90], [260, 90], [260, 230], [100, 230]]
+        iou_free_threshold:
+          type: number
+          minimum: 0
+          maximum: 1
+          nullable: true
+        iou_occupied_threshold:
+          type: number
+          minimum: 0
+          maximum: 1
+          nullable: true
+    ResumenRecarga:
+      type: object
+      required: [status, parking_lot_id, camera_id, cajones, agregados, eliminados, modificados, conservados]
+      properties:
+        status:
+          type: string
+          example: recargado
+        parking_lot_id:
+          type: string
+        camera_id:
+          type: string
+          format: uuid
+        cajones:
+          type: integer
+          description: Total de cajones de la calibración nueva.
+        agregados:
+          type: array
+          items: {type: string}
+        eliminados:
+          type: array
+          items: {type: string}
+        modificados:
+          type: array
+          items: {type: string}
+          description: Cajones que siguen existiendo pero cambiaron (vértices, nombre o umbrales); conservan su estado.
+        conservados:
+          type: array
+          items: {type: string}
+        persistido:
+          type: boolean
+          description: Si la calibración también se guardó en el archivo de polígonos.
+        aplicado_en:
+          type: string
+          format: date-time
