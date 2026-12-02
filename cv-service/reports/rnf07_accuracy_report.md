@@ -1,6 +1,6 @@
 # ParkFlow — Reporte de Validación de Precisión IA (`RNF-07`)
 
-- **Generado:** `2026-11-25T15:36:18.030425Z`
+- **Generado:** `2026-12-02T00:14:31.359827Z`
 - **Dataset:** `ParkFlow ITM Campus 1 Validation Suite (RNF-07)` (`structured_mock_campus_polygons`)
 - **Resultado Global RNF-07:** `PASS`
 

@@ -41,6 +41,7 @@ class PolygonInferenceEngine:
         min_occupied_frames: Optional[int] = None,
         min_free_frames: Optional[int] = None,
         maneuver_debounce_frames: Optional[int] = None,
+        iou_smoothing_alpha: Optional[float] = None,
         on_batch: Optional[Callable[[FrameInferenceBatch], None]] = None,
     ) -> None:
         self.calibration = calibration
@@ -83,6 +84,11 @@ class PolygonInferenceEngine:
             if maneuver_debounce_frames is not None
             else int(os.getenv("PARKFLOW_MANEUVER_DEBOUNCE_FRAMES", "1"))
         )
+        default_smoothing_alpha = (
+            float(iou_smoothing_alpha)
+            if iou_smoothing_alpha is not None
+            else float(os.getenv("PARKFLOW_IOU_SMOOTHING_ALPHA", "1.0"))
+        )
 
         self._fsms: dict[str, SlotTemporalStateMachine] = {}
         for spot in calibration.spots:
@@ -104,6 +110,7 @@ class PolygonInferenceEngine:
                 min_occupied_frames=default_min_occ_frames,
                 min_free_frames=default_min_free_frames,
                 maneuver_debounce_frames=default_debounce,
+                iou_smoothing_alpha=default_smoothing_alpha,
             )
 
     @classmethod
@@ -217,12 +224,14 @@ def _run_cli(argv: Optional[List[str]] = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     calibration = load_polygon_calibration(args.polygons)
+    is_adverse = "night" in args.source or "rain" in args.source
     engine = PolygonInferenceEngine(
         calibration=calibration,
         t_free_seconds=0.5 if args.source.startswith("synthetic") else None,
         t_occupied_seconds=0.5 if args.source.startswith("synthetic") else None,
         min_occupied_frames=2 if args.source.startswith("synthetic") else None,
         min_free_frames=2 if args.source.startswith("synthetic") else None,
+        iou_smoothing_alpha=0.70 if is_adverse else None,
     )
 
     publisher_runner = None
