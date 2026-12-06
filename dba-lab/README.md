@@ -1,4 +1,4 @@
-# ParkFlow ABD Docker Lab — Fase 1: Infraestructura y Volúmenes Acotados
+# ParkFlow ABD Docker Lab — Fases 1 y 2
 
 Entorno reproducible de **Administración de Bases de Datos (ABD)** en `/dba-lab`, aislado del código de Ingeniería de Software (`/client-app`, `/api-backend`, `/cv-service`, `/contracts`).
 
@@ -15,74 +15,99 @@ Entorno reproducible de **Administración de Bases de Datos (ABD)** en `/dba-lab
 
 ## Nota importante sobre WSL2 y montajes `loop` (`00_setup_loop_disks.sh`)
 
-Para que `mount -o loop` de archivos `.img` ext4 sea visible dentro de los contenedores con cuotas exactas de `30M` / `60M` / `150M` / `200M` / `250M`:
+1. Ejecuta el laboratorio dentro del **sistema de archivos Linux nativo** de WSL2 (por ejemplo `~/ParkFlow/dba-lab`) o en una VM Linux, **no** sobre rutas `/mnt/c/...`.
+2. Tras reiniciar WSL2 o Linux, los montajes `loop` se pierden en memoria; vuelve a ejecutar `sudo ./scripts/00_setup_loop_disks.sh` **antes** de `docker compose up -d` (reutiliza los archivos `.img` sin reformatearlos).
 
-1. Ejecuta el laboratorio dentro del **sistema de archivos Linux nativo** de WSL2 (por ejemplo `~/ParkFlow/dba-lab`) o en una VM Linux, **no** sobre rutas `/mnt/c/...` (NTFS de Windows no respeta permisos POSIX `0700` ni UID `999` de PostgreSQL de forma nativa).
-2. Si utilizas Docker Desktop en Windows con backend WSL2, recuerda que cada distribución WSL2 tiene su propio namespace de montajes; si el montaje `loop` se hizo desde otra distro distinta a `docker-desktop`, considera correr `dockerd` nativo dentro de Ubuntu WSL2 o validar `df -h /tablespaces/ts_cuota_a` dentro de `pf-pg-primary` para confirmar que refleja `30M`.
-3. Tras reiniciar WSL2 o Linux, los montajes `loop` se pierden en memoria; vuelve a ejecutar `sudo ./scripts/00_setup_loop_disks.sh` **antes** de `docker compose up -d` (el script reutiliza los archivos `.img` existentes sin reformatearlos).
+---
 
-## Pasos de Ejecución y Validación (Fase 1)
-
-### 1. Configurar credenciales locales (fuera de Git)
+## Fase 1: Infraestructura y Volúmenes Acotados
 
 ```bash
 cd dba-lab
 cp .env.example .env
 # Edita .env y sustituye todos los valores CHANGE_ME_* por contraseñas reales
-```
 
-### 2. Crear y montar los 6 volúmenes acotados ext4
-
-```bash
 chmod +x scripts/00_setup_loop_disks.sh
 sudo ./scripts/00_setup_loop_disks.sh
-```
-
-Verifica que los 6 puntos de montaje aparezcan con su tamaño exacto (`200M`, `150M`, `250M`, `150M`, `30M`, `60M`):
-
-```bash
 sudo ./scripts/00_setup_loop_disks.sh --status
-```
 
-### 3. Construir la imagen custom y levantar el clúster base
-
-```bash
 docker compose up -d --build
 docker compose ps
 ```
 
-### 4. Comandos de Validación de Fase 1
+---
 
-1. **Verificar discos acotados dentro de `pg-primary`** (deben coincidir con 200M, 150M, 250M, 150M, 30M, 60M y dueño `postgres`):
+## Fase 2: Esquema SQL, Roles de Mínimo Privilegio, Auditoría Inmutable y Carga 100k
+
+### 1. Ejecutar la secuencia completa (`01` al `06`)
+
+Puedes aplicar los 6 scripts en orden leyendo automáticamente las contraseñas desde `.env` vía variables `-v` de `psql`:
+
+```bash
+chmod +x scripts/01_apply_phase2_sql.sh
+./scripts/01_apply_phase2_sql.sh
+```
+
+*(Alternativa manual script por script)*:
+
+```bash
+set -a && source .env && set +a
+docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/01_tablespaces.sql
+docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  -v dba_pf_password="$DBA_PF_PASSWORD" \
+  -v app_pf_password="$APP_PF_PASSWORD" \
+  -v viewer_pf_password="$VIEWER_PF_PASSWORD" \
+  -v audit_pf_password="$AUDIT_PF_PASSWORD" \
+  -v repl_pf_password="$REPL_PF_PASSWORD" \
+  -v backup_pf_password="$BACKUP_PF_PASSWORD" < sql/02_roles_privilegios.sql
+docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/03_schema_parkflow.sql
+docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/04_audit_triggers.sql
+docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/05_seed_100k.sql
+docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/06_indices_mantenimiento.sql
+```
+
+### 2. Comandos de Validación de Fase 2
+
+1. **Verificar conteos deterministas y replicación hacia `pg-mirror` y `pg-replica`**:
+
+```bash
+# En primario
+docker exec -it pf-pg-primary psql -U postgres -d parkflow_prod -c \
+  "SELECT (SELECT count(*) FROM zonas) AS zonas,
+          (SELECT count(*) FROM cajones) AS cajones,
+          (SELECT count(*) FROM usuarios) AS usuarios,
+          (SELECT count(*) FROM historial_ocupacion) AS historial,
+          (SELECT count(*) FROM audit.bitacora_cambios) AS bitacora;"
+
+# Confirmar que las 100,000 filas ya replicaron en pg-mirror (sync) y pg-replica (async)
+docker exec -it pf-pg-mirror psql -U postgres -d parkflow_prod -c "SELECT count(*) FROM historial_ocupacion;"
+docker exec -it pf-pg-replica psql -U postgres -d parkflow_prod -c "SELECT count(*) FROM historial_ocupacion;"
+```
+
+2. **Verificar restricción de dominio `@morelia.tecnm.mx` y auditoría inmutable con `app_pf`**:
+
+```bash
+set -a && source .env && set +a
+
+# Debe FALLAR por ck_usuarios_correo_tecnm:
+PGPASSWORD="$APP_PF_PASSWORD" psql -h 127.0.0.1 -p 5432 -U app_pf -d parkflow_prod -c \
+  "INSERT INTO usuarios (correo, nombre_completo, password_hash, rol) VALUES ('intruso@gmail.com', 'Externo', 'hash', 'Estudiante');"
+
+# Debe REGISTRAR cambio en audit.bitacora_cambios vía trigger SECURITY DEFINER:
+PGPASSWORD="$APP_PF_PASSWORD" psql -h 127.0.0.1 -p 5432 -U app_pf -d parkflow_prod -c \
+  "UPDATE cajones SET estado = 'En maniobra', iou_ratio = 0.350 WHERE id = 1;"
+
+# Debe FALLAR por revocación de permisos (inmutabilidad frente a app_pf):
+PGPASSWORD="$APP_PF_PASSWORD" psql -h 127.0.0.1 -p 5432 -U app_pf -d parkflow_prod -c \
+  "DELETE FROM audit.bitacora_cambios;"
+
+# Consultar el último evento registrado como audit_pf:
+PGPASSWORD="$AUDIT_PF_PASSWORD" psql -h 127.0.0.1 -p 5432 -U audit_pf -d parkflow_prod -x -c \
+  "SELECT id, usuario, fecha, tabla, accion FROM audit.bitacora_cambios ORDER BY id DESC LIMIT 3;"
+```
+
+3. **Verificar uso de los tablespaces acotados tras la carga de 100k registros**:
 
 ```bash
 docker exec -it pf-pg-primary df -h /tablespaces/ts_*
-docker exec -it pf-pg-primary ls -ld /tablespaces/ts_*
 ```
-
-2. **Verificar `pgaudit` y `pg_stat_statements` precargados**:
-
-```bash
-docker exec -it pf-pg-primary psql -U postgres -d postgres -c "SHOW shared_preload_libraries;"
-docker exec -it pf-pg-primary psql -U postgres -d postgres -c "\dx"
-```
-
-3. **Verificar replicación síncrona (`pg_mirror`) y asíncrona (`pg_replica`)**:
-
-```bash
-docker exec -it pf-pg-primary psql -U postgres -d postgres -x -c \
-  "SELECT application_name, client_addr, state, sync_state FROM pg_stat_replication;"
-```
-
-Resultado esperado:
-- `pg_mirror` (`172.28.0.11`): `state = streaming`, `sync_state = sync`
-- `pg_replica` (`172.28.0.12`): `state = streaming`, `sync_state = async`
-
-4. **Verificar enrutamiento a través de HAProxy (`localhost:5432`) y panel de stats (`http://localhost:8404/stats`)**:
-
-```bash
-psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -c \
-  "SELECT inet_server_addr(), pg_is_in_recovery();"
-```
-
-Resultado esperado: `inet_server_addr = 172.28.0.10`, `pg_is_in_recovery = f`.
