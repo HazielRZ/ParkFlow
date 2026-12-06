@@ -173,6 +173,110 @@ services:
       parkflow_net:
         ipv4_address: 172.28.0.20
 
+  postgres-exporter-primary:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: pf-postgres-exporter-primary
+    hostname: postgres-exporter-primary
+    restart: unless-stopped
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    environment:
+      DATA_SOURCE_URI: "172.28.0.10:5432/parkflow_prod?sslmode=disable"
+      DATA_SOURCE_USER: "${POSTGRES_SUPERUSER:-postgres}"
+      DATA_SOURCE_PASS: "${POSTGRES_SUPERUSER_PASSWORD:?Defina POSTGRES_SUPERUSER_PASSWORD en .env}"
+      PG_EXPORTER_AUTO_DISCOVER_DATABASES: "true"
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.30
+
+  postgres-exporter-replica:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: pf-postgres-exporter-replica
+    hostname: postgres-exporter-replica
+    restart: unless-stopped
+    depends_on:
+      pg-replica:
+        condition: service_healthy
+    environment:
+      DATA_SOURCE_URI: "172.28.0.12:5432/parkflow_prod?sslmode=disable"
+      DATA_SOURCE_USER: "${POSTGRES_SUPERUSER:-postgres}"
+      DATA_SOURCE_PASS: "${POSTGRES_SUPERUSER_PASSWORD:?Defina POSTGRES_SUPERUSER_PASSWORD en .env}"
+      PG_EXPORTER_AUTO_DISCOVER_DATABASES: "true"
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.31
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: pf-node-exporter
+    hostname: node-exporter
+    restart: unless-stopped
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--collector.textfile.directory=/textfile_collector"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($|/)"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - type: bind
+        source: ./storage
+        target: /tablespaces
+        read_only: true
+        bind:
+          propagation: rslave
+      - ./backups/metrics:/textfile_collector:ro
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.32
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: pf-prometheus
+    hostname: prometheus
+    restart: unless-stopped
+    depends_on:
+      - postgres-exporter-primary
+      - postgres-exporter-replica
+      - node-exporter
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./config/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./config/monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - prometheus_data:/prometheus
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.33
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: pf-grafana
+    hostname: grafana
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Defina GRAFANA_ADMIN_PASSWORD en .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./config/monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./config/monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./config/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.34
+
 volumes:
   pg_primary_data:
   pg_mirror_data:
@@ -183,6 +287,8 @@ volumes:
   pg_recovery_ts:
   pg_migrate_data:
   pg_migrate_ts:
+  prometheus_data:
+  grafana_data:
 
 networks:
   parkflow_net:

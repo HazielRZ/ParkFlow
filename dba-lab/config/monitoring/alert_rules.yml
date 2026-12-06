@@ -1,0 +1,53 @@
+groups:
+  - name: parkflow_postgresql_alerts
+    interval: 10s
+    rules:
+      - alert: PostgresInstanceDown
+        expr: pg_up == 0
+        for: 20s
+        labels:
+          severity: critical
+          unit: U6
+        annotations:
+          summary: "Instancia PostgreSQL caída ({{ $labels.node }})"
+          description: "El exporter {{ $labels.job }} reporta pg_up == 0 por más de 20s."
+
+      - alert: PostgresHighConnections
+        expr: (sum by (job, node) (pg_stat_activity_count) / clamp_min(sum by (job, node) (pg_settings_max_connections), 1)) * 100 > 70
+        for: 30s
+        labels:
+          severity: warning
+          unit: U6
+        annotations:
+          summary: "Uso alto de conexiones en {{ $labels.node }} (> 70%)"
+          description: "El uso de conexiones alcanzó {{ printf \"%.1f\" $value }}% del límite max_connections."
+
+      - alert: PostgresReplicationLagHigh
+        expr: pg_replication_lag > 30
+        for: 30s
+        labels:
+          severity: critical
+          unit: U6
+        annotations:
+          summary: "Retraso de réplica alto en {{ $labels.node }} (> 30s)"
+          description: "El lag de replicación es de {{ printf \"%.1f\" $value }} segundos."
+
+      - alert: TablespaceDiskUsageHigh
+        expr: (1 - (node_filesystem_avail_bytes{mountpoint=~"/tablespaces/ts_.*"} / clamp_min(node_filesystem_size_bytes{mountpoint=~"/tablespaces/ts_.*"}, 1))) * 100 > 80
+        for: 30s
+        labels:
+          severity: warning
+          unit: U6
+        annotations:
+          summary: "Uso de disco de tablespace > 80% ({{ $labels.mountpoint }})"
+          description: "El volumen acotado {{ $labels.mountpoint }} está al {{ printf \"%.1f\" $value }}% de capacidad."
+
+      - alert: PostgresBackupTooOld
+        expr: (time() - parkflow_last_backup_timestamp_seconds) > 86400
+        for: 30s
+        labels:
+          severity: critical
+          unit: U6
+        annotations:
+          summary: "Antigüedad del último respaldo exitoso > 24 horas"
+          description: "Han transcurrido {{ printf \"%.1f\" (div $value 3600) }} horas desde el último respaldo validado."

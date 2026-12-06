@@ -162,3 +162,59 @@ python3 scripts/simulate_traffic.py --interval 3
 ```
 
 El script guarda automáticamente cada escritura confirmada (`historial_id`, `db_node`, `latency_ms`, `rto_window_s`) en `dba-lab/evidencias/traffic_rto_rpo_<fecha>.csv`.
+
+---
+
+## Fase 4: Monitoreo con Prometheus y Grafana (Unidad 6)
+
+### 1. Inicializar carpeta de métricas y levantar la pila completa
+
+```bash
+cd ~/ParkFlow/dba-lab
+sudo ./scripts/00_setup_loop_disks.sh
+docker compose up -d
+docker compose ps
+```
+
+Servicios nuevos añadidos:
+- `pf-postgres-exporter-primary` (`172.28.0.30:9187`) y `pf-postgres-exporter-replica` (`172.28.0.31:9187`)
+- `pf-node-exporter` (`172.28.0.32:9100`, con textfile collector en `./backups/metrics` y montajes `./storage`)
+- `pf-prometheus` (`172.28.0.33`, puerto `9090` — scrape cada `10s` y 5 reglas en `alert_rules.yml`)
+- `pf-grafana` (`172.28.0.34`, puerto `3000` — datasource `Prometheus-ParkFlow` y dashboard `ParkFlow ABD — Observabilidad PostgreSQL 16 (Unidad 6)` aprovisionados automáticamente)
+
+Accesos web (usando la IP de tu VM):
+- Prometheus Targets: `http://<IP_VM>:9090/targets` y Alerts: `http://<IP_VM>:9090/alerts`
+- Grafana: `http://<IP_VM>:3000` (usuario/contraseña definidos en `dba-lab/.env`)
+
+---
+
+## Fase 5: Scripts de Pruebas Automatizadas y Evidencias (Unidades 3 a 6)
+
+Otorga permisos de ejecución y corre unidad por unidad (cada script guarda automáticamente su bitácora con marcas de tiempo ISO-8601 en `dba-lab/evidencias/`):
+
+```bash
+cd ~/ParkFlow/dba-lab
+chmod +x scripts/test_u3_storage_roles.sh \
+         scripts/test_u4_logs_recovery_idx.sh \
+         scripts/test_u5_ha_backup_pitr_mig.sh \
+         scripts/test_u6_monitoring_audit.sh
+
+# Unidad 3: Tablespaces acotados, agotamiento de cuota 30M/60M y mínimo privilegio
+./scripts/test_u3_storage_roles.sh
+
+# Unidad 4: WAL, crash recovery (SIGKILL) y optimización con EXPLAIN/VACUUM/REINDEX
+./scripts/test_u4_logs_recovery_idx.sh
+
+# Unidad 5: HA (a=mirror sync, b=failover+pg_rewind, c=backups, d=PITR, e=migración PG17)
+./scripts/test_u5_ha_backup_pitr_mig.sh all
+
+# Unidad 6: Prometheus, Grafana, prueba de alerta (>24h) y auditoría (triggers + pgaudit)
+./scripts/test_u6_monitoring_audit.sh
+```
+
+También puedes ejecutar sub-pruebas individuales de Unidad 5 pasando `a`, `b`, `c`, `d` o `e`:
+
+```bash
+./scripts/test_u5_ha_backup_pitr_mig.sh c
+./scripts/test_u5_ha_backup_pitr_mig.sh d
+```

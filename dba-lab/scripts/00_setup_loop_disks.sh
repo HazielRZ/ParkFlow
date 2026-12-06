@@ -34,7 +34,7 @@ require_root() {
 
 setup_disks() {
     require_root
-    mkdir -p "${STORAGE_DIR}" "${BACKUPS_DIR}/wal_archive"
+    mkdir -p "${STORAGE_DIR}" "${BACKUPS_DIR}/wal_archive" "${BACKUPS_DIR}/metrics"
 
     for spec in "${VOLUMES[@]}"; do
         name="${spec%%:*}"
@@ -69,6 +69,15 @@ setup_disks() {
 
     chown -R "${POSTGRES_UID}:${POSTGRES_GID}" "${BACKUPS_DIR}"
     chmod 0750 "${BACKUPS_DIR}"
+    chmod 0777 "${BACKUPS_DIR}/metrics"
+    if [ ! -f "${BACKUPS_DIR}/metrics/backup_status.prom" ]; then
+        cat > "${BACKUPS_DIR}/metrics/backup_status.prom" <<EOF
+# HELP parkflow_last_backup_timestamp_seconds Epoch del ultimo respaldo exitoso de ParkFlow
+# TYPE parkflow_last_backup_timestamp_seconds gauge
+parkflow_last_backup_timestamp_seconds $(date +%s)
+EOF
+        chmod 0644 "${BACKUPS_DIR}/metrics/backup_status.prom"
+    fi
 
     echo ""
     echo "[OK] Volúmenes acotados montados y asignados a UID ${POSTGRES_UID}:${POSTGRES_GID}:"

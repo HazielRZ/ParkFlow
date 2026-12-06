@@ -1,0 +1,34 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+  external_labels:
+    cluster: "parkflow-abd-lab"
+    campus: "tecnm-morelia"
+
+rule_files:
+  - /etc/prometheus/alert_rules.yml
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+
+  - job_name: "postgres-primary"
+    static_configs:
+      - targets: ["172.28.0.30:9187"]
+        labels:
+          node: "pg-primary"
+          role: "primary"
+
+  - job_name: "postgres-replica"
+    static_configs:
+      - targets: ["172.28.0.31:9187"]
+        labels:
+          node: "pg-replica"
+          role: "replica"
+
+  - job_name: "node-exporter"
+    static_configs:
+      - targets: ["172.28.0.32:9100"]
+        labels:
+          node: "host-tablespaces"
