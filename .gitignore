@@ -3,3 +3,11 @@
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# ParkFlow ABD Lab (Credenciales, discos loop, respaldos y evidencias locales)
+/dba-lab/.env
+/dba-lab/.pgpass
+/dba-lab/storage/
+/dba-lab/backups/
+/dba-lab/evidencias/
+*.img

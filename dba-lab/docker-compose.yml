@@ -1,0 +1,192 @@
+services:
+  pg-primary:
+    build: ./config/pg-image
+    image: parkflow-pg16-pgaudit:local
+    container_name: pf-pg-primary
+    hostname: pg-primary
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/parkflow-pg-entrypoint.sh"]
+    command:
+      - "postgres"
+      - "-c"
+      - "config_file=/etc/postgresql/postgresql.conf"
+      - "-c"
+      - "hba_file=/etc/postgresql/pg_hba.conf"
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Defina POSTGRES_SUPERUSER_PASSWORD en .env}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: "--data-checksums --auth-host=scram-sha-256"
+      REPL_PF_PASSWORD: ${REPL_PF_PASSWORD:?Defina REPL_PF_PASSWORD en .env}
+    volumes:
+      - pg_primary_data:/var/lib/postgresql/data
+      - ./storage/ts_prod:/tablespaces/ts_prod
+      - ./storage/ts_analytics:/tablespaces/ts_analytics
+      - ./storage/ts_hist:/tablespaces/ts_hist
+      - ./storage/ts_idx:/tablespaces/ts_idx
+      - ./storage/ts_cuota_a:/tablespaces/ts_cuota_a
+      - ./storage/ts_cuota_b:/tablespaces/ts_cuota_b
+      - ./backups:/backups
+      - ./config/pg-primary/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/pg-primary/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./config/pg-primary/00_init_replication.sh:/docker-entrypoint-initdb.d/00_init_replication.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.10
+
+  pg-mirror:
+    build: ./config/pg-image
+    image: parkflow-pg16-pgaudit:local
+    container_name: pf-pg-mirror
+    hostname: pg-mirror
+    restart: unless-stopped
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    entrypoint: ["/usr/local/bin/parkflow-standby-entrypoint.sh"]
+    command:
+      - "-c"
+      - "config_file=/etc/postgresql/postgresql.conf"
+      - "-c"
+      - "hba_file=/etc/postgresql/pg_hba.conf"
+    environment:
+      PRIMARY_HOST: 172.28.0.10
+      PRIMARY_PORT: 5432
+      REPL_USER: repl_pf
+      REPL_PF_PASSWORD: ${REPL_PF_PASSWORD:?Defina REPL_PF_PASSWORD en .env}
+      REPL_SLOT_NAME: slot_mirror
+      APP_NAME: pg_mirror
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+    volumes:
+      - pg_mirror_data:/var/lib/postgresql/data
+      - pg_mirror_ts:/tablespaces
+      - ./config/pg-mirror/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/pg-mirror/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.11
+
+  pg-replica:
+    build: ./config/pg-image
+    image: parkflow-pg16-pgaudit:local
+    container_name: pf-pg-replica
+    hostname: pg-replica
+    restart: unless-stopped
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    entrypoint: ["/usr/local/bin/parkflow-standby-entrypoint.sh"]
+    command:
+      - "-c"
+      - "config_file=/etc/postgresql/postgresql.conf"
+      - "-c"
+      - "hba_file=/etc/postgresql/pg_hba.conf"
+    environment:
+      PRIMARY_HOST: 172.28.0.10
+      PRIMARY_PORT: 5432
+      REPL_USER: repl_pf
+      REPL_PF_PASSWORD: ${REPL_PF_PASSWORD:?Defina REPL_PF_PASSWORD en .env}
+      REPL_SLOT_NAME: slot_replica
+      APP_NAME: pg_replica
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+    volumes:
+      - pg_replica_data:/var/lib/postgresql/data
+      - pg_replica_ts:/tablespaces
+      - ./backups:/backups
+      - ./config/pg-replica/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/pg-replica/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.12
+
+  pg-recovery:
+    build: ./config/pg-image
+    image: parkflow-pg16-pgaudit:local
+    container_name: pf-pg-recovery
+    hostname: pg-recovery
+    profiles: ["recovery"]
+    entrypoint: ["/usr/local/bin/parkflow-pg-entrypoint.sh"]
+    command: ["postgres"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Defina POSTGRES_SUPERUSER_PASSWORD en .env}
+      POSTGRES_DB: postgres
+    volumes:
+      - pg_recovery_data:/var/lib/postgresql/data
+      - pg_recovery_ts:/tablespaces
+      - ./backups:/backups
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.13
+
+  pg-migrate:
+    image: postgres:17
+    container_name: pf-pg-migrate
+    hostname: pg-migrate
+    profiles: ["migration"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Defina POSTGRES_SUPERUSER_PASSWORD en .env}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: "--data-checksums --auth-host=scram-sha-256"
+    volumes:
+      - pg_migrate_data:/var/lib/postgresql/data
+      - pg_migrate_ts:/tablespaces
+      - ./backups:/backups
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.14
+
+  haproxy:
+    image: haproxy:2.9-alpine
+    container_name: pf-haproxy
+    hostname: haproxy
+    restart: unless-stopped
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    ports:
+      - "${HAPROXY_PG_PORT:-5432}:5432"
+      - "${HAPROXY_STATS_PORT:-8404}:8404"
+    volumes:
+      - ./config/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    networks:
+      parkflow_net:
+        ipv4_address: 172.28.0.20
+
+volumes:
+  pg_primary_data:
+  pg_mirror_data:
+  pg_mirror_ts:
+  pg_replica_data:
+  pg_replica_ts:
+  pg_recovery_data:
+  pg_recovery_ts:
+  pg_migrate_data:
+  pg_migrate_ts:
+
+networks:
+  parkflow_net:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.28.0.0/24
