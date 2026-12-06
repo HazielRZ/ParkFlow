@@ -6,14 +6,22 @@ solo para gestión), y los paneles LED no pueden iniciar sesión.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from fastapi import APIRouter, HTTPException, Response, WebSocket, WebSocketDisconnect, status
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.models.campus import campus_de_zona
 from src.services.aforo_service import AforoService
+from src.services.dba_cluster_service import DbaClusterService
 from src.websocket.gateway import ConnectionManager
 
 
-def build_aforo_router(aforo_service: AforoService, manager: ConnectionManager) -> APIRouter:
+def build_aforo_router(
+    aforo_service: AforoService,
+    manager: ConnectionManager,
+    dba_service: Optional[DbaClusterService] = None,
+) -> APIRouter:
     """Construye las rutas de snapshot REST y los canales WebSocket por campus y zona."""
     router = APIRouter(tags=["Aforo"])
 
@@ -21,12 +29,20 @@ def build_aforo_router(aforo_service: AforoService, manager: ConnectionManager) 
         # La PWA tiene service worker: el aforo nunca debe servirse desde caché.
         response.headers["Cache-Control"] = "no-store"
 
+    def _sincronizar_si_activo() -> None:
+        if dba_service is not None and dba_service.enabled:
+            try:
+                dba_service.sync_into_state_service()
+            except SQLAlchemyError:
+                pass
+
     @router.get(
         "/api/aforo",
         summary="Snapshot de aforo de todos los campus",
         operation_id="obtenerAforoGeneral",
     )
     def aforo_general(response: Response) -> dict:
+        _sincronizar_si_activo()
         _sin_cache(response)
         return aforo_service.snapshot_general()
 
@@ -36,6 +52,7 @@ def build_aforo_router(aforo_service: AforoService, manager: ConnectionManager) 
         operation_id="obtenerAforoCampus",
     )
     def aforo_campus(campus_id: str, response: Response) -> dict:
+        _sincronizar_si_activo()
         snapshot = aforo_service.snapshot_campus(campus_id)
         if snapshot is None:
             raise HTTPException(
@@ -51,6 +68,7 @@ def build_aforo_router(aforo_service: AforoService, manager: ConnectionManager) 
         operation_id="obtenerAforoZona",
     )
     def aforo_zona(campus_id: str, zona_id: str, response: Response) -> dict:
+        _sincronizar_si_activo()
         snapshot = aforo_service.snapshot_zona(campus_id, zona_id)
         if snapshot is None:
             raise HTTPException(

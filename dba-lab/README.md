@@ -1,6 +1,6 @@
-# ParkFlow ABD Docker Lab — Fases 1 y 2
+# ParkFlow ABD Docker Lab — Fases 1, 2 y 3
 
-Entorno reproducible de **Administración de Bases de Datos (ABD)** en `/dba-lab`, aislado del código de Ingeniería de Software (`/client-app`, `/api-backend`, `/cv-service`, `/contracts`).
+Entorno reproducible de **Administración de Bases de Datos (ABD)** en `/dba-lab`, manteniendo intacto `/client-app` y habilitando conexión opcional en `/api-backend` vía `DATABASE_URL`.
 
 ## Topología de Red (`parkflow_net`: `172.28.0.0/24`)
 
@@ -13,11 +13,6 @@ Entorno reproducible de **Administración de Bases de Datos (ABD)** en `/dba-lab
 | `pg-migrate` | `pf-pg-migrate` | `172.28.0.14` | Perfil `migration`: PostgreSQL 17 destino (Unidad 5) |
 | `haproxy` | `pf-haproxy` | `172.28.0.20` | Balanceador TCP (`:5432` -> primario activo, `:8404/stats`) |
 
-## Nota importante sobre WSL2 y montajes `loop` (`00_setup_loop_disks.sh`)
-
-1. Ejecuta el laboratorio dentro del **sistema de archivos Linux nativo** de WSL2 (por ejemplo `~/ParkFlow/dba-lab`) o en una VM Linux, **no** sobre rutas `/mnt/c/...`.
-2. Tras reiniciar WSL2 o Linux, los montajes `loop` se pierden en memoria; vuelve a ejecutar `sudo ./scripts/00_setup_loop_disks.sh` **antes** de `docker compose up -d` (reutiliza los archivos `.img` sin reformatearlos).
-
 ---
 
 ## Fase 1: Infraestructura y Volúmenes Acotados
@@ -25,89 +20,145 @@ Entorno reproducible de **Administración de Bases de Datos (ABD)** en `/dba-lab
 ```bash
 cd dba-lab
 cp .env.example .env
-# Edita .env y sustituye todos los valores CHANGE_ME_* por contraseñas reales
+# Edita .env y sustituye todos los valores CHANGE_ME_*
 
 chmod +x scripts/00_setup_loop_disks.sh
 sudo ./scripts/00_setup_loop_disks.sh
-sudo ./scripts/00_setup_loop_disks.sh --status
-
 docker compose up -d --build
-docker compose ps
 ```
 
 ---
 
-## Fase 2: Esquema SQL, Roles de Mínimo Privilegio, Auditoría Inmutable y Carga 100k
-
-### 1. Ejecutar la secuencia completa (`01` al `06`)
-
-Puedes aplicar los 6 scripts en orden leyendo automáticamente las contraseñas desde `.env` vía variables `-v` de `psql`:
+## Fase 2: Esquema SQL, Roles, Auditoría Inmutable y Carga 100k
 
 ```bash
+cd dba-lab
 chmod +x scripts/01_apply_phase2_sql.sh
 ./scripts/01_apply_phase2_sql.sh
 ```
 
-*(Alternativa manual script por script)*:
+---
+
+## Fase 3: Conexión de `/api-backend`, `/client-app` y Simulador de Tráfico RTO/RPO
+
+### 1. Levantar `/api-backend` conectado a HAProxy (`localhost:5432`) como `app_pf`
+
+En una terminal de Linux/WSL2:
 
 ```bash
-set -a && source .env && set +a
-docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/01_tablespaces.sql
-docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
-  -v dba_pf_password="$DBA_PF_PASSWORD" \
-  -v app_pf_password="$APP_PF_PASSWORD" \
-  -v viewer_pf_password="$VIEWER_PF_PASSWORD" \
-  -v audit_pf_password="$AUDIT_PF_PASSWORD" \
-  -v repl_pf_password="$REPL_PF_PASSWORD" \
-  -v backup_pf_password="$BACKUP_PF_PASSWORD" < sql/02_roles_privilegios.sql
-docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/03_schema_parkflow.sql
-docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/04_audit_triggers.sql
-docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/05_seed_100k.sql
-docker exec -i pf-pg-primary psql -v ON_ERROR_STOP=1 -U postgres -d postgres < sql/06_indices_mantenimiento.sql
+set -a && source dba-lab/.env && set +a
+cd api-backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+export DATABASE_URL="postgresql://app_pf:${APP_PF_PASSWORD}@127.0.0.1:5432/parkflow_prod"
+uvicorn src.main:app --host 0.0.0.0 --port 8000
 ```
 
-### 2. Comandos de Validación de Fase 2
+### 2. Verificar endpoints contra `parkflow_prod`
 
-1. **Verificar conteos deterministas y replicación hacia `pg-mirror` y `pg-replica`**:
+En otra terminal:
 
 ```bash
-# En primario
-docker exec -it pf-pg-primary psql -U postgres -d parkflow_prod -c \
-  "SELECT (SELECT count(*) FROM zonas) AS zonas,
-          (SELECT count(*) FROM cajones) AS cajones,
-          (SELECT count(*) FROM usuarios) AS usuarios,
-          (SELECT count(*) FROM historial_ocupacion) AS historial,
-          (SELECT count(*) FROM audit.bitacora_cambios) AS bitacora;"
+# 1. Salud del clúster (inet_server_addr = 172.28.0.10, pg_is_in_recovery = false, libres por zona)
+curl -s http://127.0.0.1:8000/api/health/db | python3 -m json.tool
 
-# Confirmar que las 100,000 filas ya replicaron en pg-mirror (sync) y pg-replica (async)
-docker exec -it pf-pg-mirror psql -U postgres -d parkflow_prod -c "SELECT count(*) FROM historial_ocupacion;"
-docker exec -it pf-pg-replica psql -U postgres -d parkflow_prod -c "SELECT count(*) FROM historial_ocupacion;"
+# 2. Lectura de zonas/cajones y snapshot de aforo consumido por /client-app
+curl -s http://127.0.0.1:8000/api/zonas | python3 -m json.tool | head -n 35
+curl -s http://127.0.0.1:8000/api/aforo | python3 -m json.tool | head -n 35
+
+# 3. Escritura directa sobre parkflow_prod (actualiza cajones, dispara trigger audit e inserta en historial_ocupacion)
+curl -s -X POST http://127.0.0.1:8000/api/cajones/1/estado \
+  -H "Content-Type: application/json" \
+  -d '{"estado": "Ocupado", "confianza": 0.96, "iou_ratio": 0.84, "tipo_vehiculo": "car"}' | python3 -m json.tool
 ```
 
-2. **Verificar restricción de dominio `@morelia.tecnm.mx` y auditoría inmutable con `app_pf`**:
+### 3. Levantar `/client-app` (sin modificar su código)
 
 ```bash
-set -a && source .env && set +a
-
-# Debe FALLAR por ck_usuarios_correo_tecnm:
-PGPASSWORD="$APP_PF_PASSWORD" psql -h 127.0.0.1 -p 5432 -U app_pf -d parkflow_prod -c \
-  "INSERT INTO usuarios (correo, nombre_completo, password_hash, rol) VALUES ('intruso@gmail.com', 'Externo', 'hash', 'Estudiante');"
-
-# Debe REGISTRAR cambio en audit.bitacora_cambios vía trigger SECURITY DEFINER:
-PGPASSWORD="$APP_PF_PASSWORD" psql -h 127.0.0.1 -p 5432 -U app_pf -d parkflow_prod -c \
-  "UPDATE cajones SET estado = 'En maniobra', iou_ratio = 0.350 WHERE id = 1;"
-
-# Debe FALLAR por revocación de permisos (inmutabilidad frente a app_pf):
-PGPASSWORD="$APP_PF_PASSWORD" psql -h 127.0.0.1 -p 5432 -U app_pf -d parkflow_prod -c \
-  "DELETE FROM audit.bitacora_cambios;"
-
-# Consultar el último evento registrado como audit_pf:
-PGPASSWORD="$AUDIT_PF_PASSWORD" psql -h 127.0.0.1 -p 5432 -U audit_pf -d parkflow_prod -x -c \
-  "SELECT id, usuario, fecha, tabla, accion FROM audit.bitacora_cambios ORDER BY id DESC LIMIT 3;"
+cd client-app
+npm install
+npm run dev
 ```
 
-3. **Verificar uso de los tablespaces acotados tras la carga de 100k registros**:
+Al abrir `http://localhost:5173`, la PWA se conecta a `ws://localhost:8000/ws/parking-states`, recibe los 240 cajones iniciales desde `parkflow_prod` y refleja en tiempo real cada actualización.
+
+### 4. Ejecutar el simulador de tráfico continuo (`simulate_traffic.py`)
+
+Genera actualizaciones cada 3 segundos y guarda el registro CSV de IDs confirmados (`historial_id`) y ventanas `RTO` en `/dba-lab/evidencias/`:
 
 ```bash
-docker exec -it pf-pg-primary df -h /tablespaces/ts_*
+cd dba-lab
+chmod +x scripts/simulate_traffic.py
+python3 scripts/simulate_traffic.py --interval 3
 ```
+
+Para hacer una corrida rápida de prueba de 5 eventos:
+
+```bash
+python3 scripts/simulate_traffic.py --interval 1 --max-events 5
+```
+
+---
+
+## Fase 3: Conexión con `/api-backend` (FastAPI), `/client-app` y Simulador RTO/RPO
+
+### 1. Levantar `/api-backend` conectado a HAProxy (`:5432`) usando el rol `app_pf`
+
+En una terminal dentro de Linux/WSL2:
+
+```bash
+# Cargar APP_PF_PASSWORD desde /dba-lab/.env sin hardcodearla
+set -a && source dba-lab/.env && set +a
+
+cd api-backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+export DATABASE_URL="postgresql://app_pf:${APP_PF_PASSWORD}@127.0.0.1:5432/parkflow_prod"
+uvicorn src.main:app --host 0.0.0.0 --port 8000
+```
+
+### 2. Verificar endpoints de salud y lectura/escritura sobre `parkflow_prod`
+
+En otra terminal:
+
+```bash
+# Nodo PostgreSQL conectado (inet_server_addr = 172.28.0.10, pg_is_in_recovery = false) y libres por zona
+curl -s http://127.0.0.1:8000/api/health/db | python3 -m json.tool
+
+# Lectura directa de las 4 zonas y 240 cajones
+curl -s http://127.0.0.1:8000/api/zonas | head -c 600 && echo ""
+
+# Snapshot público compatible con paneles LED / PWA
+curl -s http://127.0.0.1:8000/api/aforo | head -c 600 && echo ""
+
+# Actualizar estado de un cajón como app_pf (dispara trigger de auditoría e inserta en historial_ocupacion)
+curl -s -X POST http://127.0.0.1:8000/api/cajones/1/estado \
+  -H "Content-Type: application/json" \
+  -d '{"estado": "Ocupado", "confianza": 0.96, "iou_ratio": 0.84, "tipo_vehiculo": "car"}' | python3 -m json.tool
+```
+
+### 3. Conectar `/client-app` en vivo (sin modificar su código)
+
+En una tercera terminal:
+
+```bash
+cd client-app
+npm install
+npm run dev -- --host 0.0.0.0
+```
+
+Al abrir `http://localhost:5173`, el hook WebSocket (`ws://localhost:8000/ws/parking-states`) recibe automáticamente los 240 cajones desde `parkflow_prod` y refleja en vivo cada cambio emitido por `simulate_traffic.py`.
+
+### 4. Ejecutar el simulador de tráfico continuo (medición de RTO y RPO en CSV)
+
+```bash
+cd dba-lab
+chmod +x scripts/simulate_traffic.py
+python3 scripts/simulate_traffic.py --interval 3
+```
+
+El script guarda automáticamente cada escritura confirmada (`historial_id`, `db_node`, `latency_ms`, `rto_window_s`) en `dba-lab/evidencias/traffic_rto_rpo_<fecha>.csv`.
